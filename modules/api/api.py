@@ -184,7 +184,7 @@ class Api:
         if ver.get('updated', None) is not None:
             motd = f"version <b>{ver['hash']} {ver['updated']}</b> <span style='color: var(--primary-500)'>{ver['url'].split('/')[-1]}</span><br>"
         if shared.opts.motd:
-            res = requests.get('https://vladmandic.github.io/automatic/motd', timeout=10)
+            res = requests.get('https://avladmandic.github.io/automatic/motd', timeout=10)
             if res.status_code == 200:
                 msg = (res.text or '').strip()
                 shared.log.info(f'MOTD: {msg if len(msg) > 0 else "N/A"}')
