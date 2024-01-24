@@ -1,3 +1,7 @@
+:: --------------------------------------------------------------------------------------------------------------
+:: Do not make any changes to this file. Instead, create a shortcut to this file and add needed arguments there.
+:: --------------------------------------------------------------------------------------------------------------
+
 @echo off
 
 if not defined PYTHON (set PYTHON=python)

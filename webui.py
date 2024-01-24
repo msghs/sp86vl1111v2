@@ -12,17 +12,15 @@ import modules.loader
 import torch # pylint: disable=wrong-import-order
 from modules import timer, errors, paths # pylint: disable=unused-import
 local_url = None
-from installer import log, git_commit, custom_excepthook
+from installer import log, git_commit
 import ldm.modules.encoders.modules # pylint: disable=W0611,C0411,E0401
 from modules import shared, extensions, extra_networks, ui_tempdir, ui_extra_networks, modelloader # pylint: disable=ungrouped-imports
 from modules.paths import create_paths
 from modules.call_queue import queue_lock, wrap_queued_call, wrap_gradio_gpu_call # pylint: disable=W0611,C0411,C0412
 import modules.devices
+
 import modules.sd_samplers
 import modules.upscaler
-import modules.codeformer_model as codeformer
-import modules.face_restoration
-import modules.gfpgan_model as gfpgan
 import modules.img2img
 import modules.lowvram
 import modules.scripts
@@ -39,12 +37,16 @@ import modules.hypernetworks.hypernetwork
 from modules.middleware import setup_middleware
 
 
-sys.excepthook = custom_excepthook
+try:
+    from installer import custom_excepthook # pylint: disable=ungrouped-imports
+    sys.excepthook = custom_excepthook
+except Exception:
+    pass
+
 state = shared.state
+backend = shared.backend
 if not modules.loader.initialized:
     timer.startup.record("libraries")
-    log.setLevel(logging.DEBUG if cmd_opts.debug else logging.INFO)
-    logging.disable(logging.NOTSET if cmd_opts.debug else logging.DEBUG)
 if cmd_opts.server_name:
     server_name = cmd_opts.server_name
 else:
@@ -80,7 +82,6 @@ def check_rollback_vae():
 
 def initialize():
     log.debug('Initializing')
-
     check_rollback_vae()
 
     modules.sd_samplers.list_samplers()
@@ -96,13 +97,14 @@ def initialize():
     modules.sd_models.setup_model()
     timer.startup.record("models")
 
+    import modules.postprocess.codeformer_model as codeformer
     codeformer.setup_model(opts.codeformer_models_path)
-    timer.startup.record("codeformer")
-
+    sys.modules["modules.codeformer_model"] = codeformer
+    import modules.postprocess.gfpgan_model as gfpgan
     gfpgan.setup_model(opts.gfpgan_models_path)
-    timer.startup.record("gfpgan")
+    timer.startup.record("face-restore")
 
-    log.debug('Loading extensions')
+    log.debug('Load extensions')
     t_timer, t_total = modules.scripts.load_scripts()
     timer.startup.record("extensions")
     timer.startup.records["extensions"] = t_total # scripts can reset the time
@@ -113,7 +115,7 @@ def initialize():
 
     shared.opts.onchange("sd_vae", wrap_queued_call(lambda: modules.sd_vae.reload_vae_weights()), call=False)
     shared.opts.onchange("temp_dir", ui_tempdir.on_tmpdir_changed)
-    shared.opts.onchange("gradio_theme", shared.reload_gradio_theme)
+    # shared.opts.onchange("gradio_theme", shared.reload_gradio_theme)
     timer.startup.record("onchange")
 
     modules.textual_inversion.textual_inversion.list_textual_inversion_templates()
@@ -153,8 +155,8 @@ def initialize():
 
 
 def load_model():
-    if opts.sd_checkpoint_autoload:
-        shared.state.begin('load model')
+    if opts.sd_checkpoint_autoload and (shared.cmd_opts.ckpt is not None and shared.cmd_opts.ckpt.lower() != 'none'):
+        shared.state.begin('load')
         thread_model = Thread(target=lambda: shared.sd_model)
         thread_model.start()
         thread_refiner = Thread(target=lambda: shared.sd_refiner)
@@ -176,6 +178,8 @@ def create_api(app):
     log.debug('Creating API')
     from modules.api.api import Api
     api = Api(app, queue_lock)
+    from modules.api.nvml import nvml_api
+    nvml_api(api)
     return api
 
 
@@ -206,12 +210,11 @@ def async_policy():
 
 def start_common():
     log.debug('Entering start sequence')
-    logging.disable(logging.NOTSET if cmd_opts.debug else logging.DEBUG)
     if shared.cmd_opts.data_dir is not None and len(shared.cmd_opts.data_dir) > 0:
         log.info(f'Using data path: {shared.cmd_opts.data_dir}')
     if shared.cmd_opts.models_dir is not None and len(shared.cmd_opts.models_dir) > 0 and shared.cmd_opts.models_dir != 'models':
         log.info(f'Using models path: {shared.cmd_opts.models_dir}')
-    create_paths(opts, log)
+    create_paths(opts)
     async_policy()
     initialize()
     if shared.opts.clean_temp_dir_at_start:
@@ -241,6 +244,8 @@ def start_ui():
             with open(cmd_opts.auth_file, 'r', encoding="utf8") as file:
                 for line in file.readlines():
                     gradio_auth_creds += [x.strip() for x in line.split(',') if x.strip()]
+    if len(gradio_auth_creds) > 0:
+        log.info(f'Authentication enabled: users={len(list(gradio_auth_creds))}')
 
     global local_url # pylint: disable=global-statement
     stdout = io.StringIO()
@@ -261,6 +266,7 @@ def start_ui():
             favicon_path='html/logo.ico',
             allowed_paths=[os.path.dirname(__file__), cmd_opts.data_dir],
             app_kwargs=fastapi_args,
+            _frontend=not cmd_opts.share,
         )
     if cmd_opts.data_dir is not None:
         ui_tempdir.register_tmp_file(shared.demo, os.path.join(cmd_opts.data_dir, 'x'))
@@ -269,7 +275,7 @@ def start_ui():
         shared.log.info(f'API Docs: {local_url[:-1]}/docs') # pylint: disable=unsubscriptable-object
     if share_url is not None:
         shared.log.info(f'Share URL: {share_url}')
-    shared.log.debug(f'Gradio registered functions: {len(shared.demo.fns)}')
+    shared.log.debug(f'Gradio functions: registered={len(shared.demo.fns)}')
     shared.demo.server.wants_restart = False
     setup_middleware(app, cmd_opts)
 
@@ -284,14 +290,14 @@ def start_ui():
     create_api(app)
     timer.startup.record("api")
 
-    ui_extra_networks.add_pages_to_demo(app)
+    ui_extra_networks.init_api(app)
 
     modules.script_callbacks.app_started_callback(shared.demo, app)
     timer.startup.record("app-started")
 
-    time_setup = [f'{k}:{round(v,3)}s' for (k,v) in modules.scripts.time_setup.items() if v > 0.005]
+    time_setup = [f'{k}:{round(v,3)}' for (k,v) in modules.scripts.time_setup.items() if v > 0.005]
     shared.log.debug(f'Scripts setup: {time_setup}')
-    time_component = [f'{k}:{round(v,3)}s' for (k,v) in modules.scripts.time_component.items() if v > 0.005]
+    time_component = [f'{k}:{round(v,3)}' for (k,v) in modules.scripts.time_component.items() if v > 0.005]
     if len(time_component) > 0:
         shared.log.debug(f'Scripts components: {time_component}')
 
@@ -306,7 +312,19 @@ def webui(restart=False):
     modules.sd_models.write_metadata()
     load_model()
     shared.opts.save(shared.config_filename)
+    if cmd_opts.profile:
+        for k, v in modules.script_callbacks.callback_map.items():
+            shared.log.debug(f'Registered callbacks: {k}={len(v)} {[c.script for c in v]}')
     log.info(f"Startup time: {timer.startup.summary()}")
+    debug = log.trace if os.environ.get('SD_SCRIPT_DEBUG', None) is not None else lambda *args, **kwargs: None
+    debug('Trace: SCRIPTS')
+    debug('Loaded scripts:')
+    for m in modules.scripts.scripts_data:
+        debug(f'  {m}')
+    debug('Loaded postprocessing scripts:')
+    for m in modules.scripts.postprocessing_scripts_data:
+        debug(f'  {m}')
+    timer.startup.reset()
 
     if not restart:
         # override all loggers to use the same handlers as the main logger

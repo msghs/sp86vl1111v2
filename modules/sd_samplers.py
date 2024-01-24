@@ -1,13 +1,17 @@
+import os
 from modules import sd_samplers_compvis, sd_samplers_kdiffusion, sd_samplers_diffusers, shared
 from modules.sd_samplers_common import samples_to_image_grid, sample_to_image # pylint: disable=unused-import
 
 
+debug = shared.log.trace if os.environ.get('SD_SAMPLER_DEBUG', None) is not None else lambda *args, **kwargs: None
+debug('Trace: SAMPLER')
 all_samplers = []
 all_samplers = []
 all_samplers_map = {}
 samplers = all_samplers
 samplers_for_img2img = all_samplers
 samplers_map = {}
+
 
 def list_samplers(backend_name = shared.backend):
     global all_samplers # pylint: disable=global-statement
@@ -34,6 +38,11 @@ def find_sampler_config(name):
     return config
 
 
+def visible_sampler_names():
+    visible_samplers = [x for x in all_samplers if x.name in shared.opts.show_samplers] if len(shared.opts.show_samplers) > 0 else all_samplers
+    return visible_samplers
+
+
 def create_sampler(name, model):
     if name == 'Default' and hasattr(model, 'scheduler'):
         config = {k: v for k, v in model.scheduler.config.items() if not k.startswith('_')}
@@ -46,29 +55,26 @@ def create_sampler(name, model):
     if shared.backend == shared.Backend.ORIGINAL:
         sampler = config.constructor(model)
         sampler.config = config
+        sampler.initialize(p=None)
         sampler.name = name
-        shared.log.debug(f'Sampler: sampler={sampler.name} config={sampler.config.options}')
+        shared.log.debug(f'Sampler: sampler="{sampler.name}" config={sampler.config.options}')
         return sampler
     elif shared.backend == shared.Backend.DIFFUSERS:
         sampler = config.constructor(model)
         if not hasattr(model, 'scheduler_config'):
             model.scheduler_config = sampler.sampler.config.copy()
         model.scheduler = sampler.sampler
-        shared.log.debug(f'Sampler: sampler={sampler.name} config={sampler.config}')
+        shared.log.debug(f'Sampler: sampler="{sampler.name}" config={sampler.config}')
         return sampler.sampler
     else:
         return None
 
 
 def set_samplers():
-    global samplers, samplers_for_img2img # pylint: disable=global-statement
-    shown = shared.opts.show_samplers
-    if type(shown) is not list or len(shown) == 0:
-        shown = ['UniPC']
-    shown_img2img = set(shown)
-    shown = set(shown + ['PLMS'])
-    samplers = [x for x in all_samplers if x.name in shown]
-    samplers_for_img2img = [x for x in all_samplers if x.name in shown_img2img]
+    global samplers # pylint: disable=global-statement
+    global samplers_for_img2img # pylint: disable=global-statement
+    samplers = visible_sampler_names()
+    samplers_for_img2img = [x for x in samplers if x.name != "PLMS"]
     samplers_map.clear()
     for sampler in all_samplers:
         samplers_map[sampler.name.lower()] = sampler.name

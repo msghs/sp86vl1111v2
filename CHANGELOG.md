@@ -1,20 +1,402 @@
 # Change Log for SD.Next
 
-## Update for 2023-10-07
+## Update for 2023-12-29
 
-**TBD**: Candidates before release:  
-- Note: Free-U requires unreleased diffusers
-- Update Lora handler for *backend:diffusers*
-- Merge parallel batch processing
+- **Control**  
+  - native implementation of all image control methods:  
+    **ControlNet**, **ControlNet XS**, **Control LLLite**, **T2I Adapters** and **IP Adapters**  
+  - top-level **Control** next to **Text** and **Image** generate  
+  - supports all variations of **SD15** and **SD-XL** models  
+  - supports *Text*, *Image*, *Batch* and *Video* processing  
+  - for details and list of supported models and workflows, see Wiki documentation:  
+    <https://github.com/vladmandic/automatic/wiki/Control>  
+- **Diffusers**  
+  - [Segmind Vega](https://huggingface.co/segmind/Segmind-Vega) model support  
+    - small and fast version of **SDXL**, only 3.1GB in size!  
+    - select from *networks -> reference*  
+  - [aMUSEd 256](https://huggingface.co/amused/amused-256) and [aMUSEd 512](https://huggingface.co/amused/amused-512) model support  
+    - lightweigt models that excel at fast image generation  
+    - *note*: must select: settings -> diffusers -> generator device: unset
+    - select from *networks -> reference*
+  - [Playground v1](https://huggingface.co/playgroundai/playground-v1), [Playground v2 256](https://huggingface.co/playgroundai/playground-v2-256px-base), [Playground v2 512](https://huggingface.co/playgroundai/playground-v2-512px-base), [Playground v2 1024](https://huggingface.co/playgroundai/playground-v2-1024px-aesthetic) model support  
+    - comparable to SD15 and SD-XL, trained from scratch for highly aesthetic images  
+    - simply select from *networks -> reference* and use as usual  
+  - [BLIP-Diffusion](https://dxli94.github.io/BLIP-Diffusion-website/)  
+    - img2img model that can replace subjects in images using prompt keywords  
+    - download and load by selecting from *networks -> reference -> blip diffusion*
+    - in image tab, select `blip diffusion` script
+  - [DemoFusion](https://github.com/PRIS-CV/DemoFusion) run your SDXL generations at any resolution!  
+    - in **Text** tab select *script* -> *demofusion*  
+    - *note*: GPU VRAM limits do not automatically go away so be careful when using it with large resolutions  
+      in the future, expect more optimizations, especially related to offloading/slicing/tiling,  
+      but at the moment this is pretty much experimental-only  
+  - [AnimateDiff](https://github.com/guoyww/animatediff/)  
+    - overall improved quality  
+    - can now be used with *second pass* - enhance, upscale and hires your videos!  
+  - [IP Adapter](https://github.com/tencent-ailab/IP-Adapter)  
+    - add support for **ip-adapter-plus_sd15, ip-adapter-plus-face_sd15 and ip-adapter-full-face_sd15**  
+    - can now be used in *xyz-grid*  
+  - **Text-to-Video**  
+    - in text tab, select `text-to-video` script  
+    - supported models: **ModelScope v1.7b, ZeroScope v1, ZeroScope v1.1, ZeroScope v2, ZeroScope v2 Dark, Potat v1**  
+      *if you know of any other t2v models youd like to see supported, let me know!*  
+    - models are auto-downloaded on first use  
+    - *note*: current base model will be unloaded to free up resources  
+  - **Prompt scheduling** now implemented for Diffusers backend, thanks @AI-Casanova
+  - **Custom pipelines** contribute by adding your own custom pipelines!  
+    - for details, see fully documented example:  
+      <https://github.com/vladmandic/automatic/blob/dev/scripts/example.py>  
+  - **Schedulers**  
+    - add timesteps range, changing it will make scheduler to be over-complete or under-complete  
+    - add rescale betas with zero SNR option (applicable to Euler, Euler a and DDIM, allows for higher dynamic range)  
+  - **Inpaint**  
+    - improved quality when using mask blur and padding  
+  - **UI**  
+    - 3 new native UI themes: **orchid-dreams**, **emerald-paradise** and **timeless-beige**, thanks @illu_Zn
+    - more dynamic controls depending on the backend (original or diffusers)  
+      controls that are not applicable in current mode are now hidden  
+    - allow setting of resize method directly in image tab  
+      (previously via settings -> upscaler_for_img2img)  
+- **Optional**
+  - **FaceID** face guidance during generation  
+    - also based on IP adapters, but with additional face detection and external embeddings calculation  
+    - calculates face embeds based on input image and uses it to guide generation  
+    - simply select from *scripts -> faceid*  
+    - *experimental module*: requirements must be installed manually:  
+        > pip install insightface ip_adapter  
+  - **Depth 3D** image to 3D scene
+    - delivered as an extension, install from extensions tab  
+      <https://github.com/vladmandic/sd-extension-depth3d>  
+    - creates fully compatible 3D scene from any image by using depth estimation  
+      and creating a fully populated mesh  
+    - scene can be freely viewed in 3D in the UI itself or downloaded for use in other applications  
+  - [ONNX/Olive](https://github.com/vladmandic/automatic/wiki/ONNX-Olive)  
+    - major work continues in olive branch, see wiki for details, thanks @lshqqytiger  
+      as a highlight, 4-5 it/s using DirectML on AMD GPU translates to 23-25 it/s using ONNX/Olive!  
+- **General**  
+  - new **onboarding**  
+    - if no models are found during startup, app will no longer ask to download default checkpoint  
+      instead, it will show message in UI with options to change model path or download any of the reference checkpoints  
+    - *extra networks -> models -> reference* section is now enabled for both original and diffusers backend  
+  - support for **Torch 2.1.2** (release) and **Torch 2.3** (dev)  
+  - **Process** create videos from batch or folder processing  
+      supports *GIF*, *PNG* and *MP4* with full interpolation, scene change detection, etc.  
+  - **LoRA**  
+    - add support for block weights, thanks @AI-Casanova  
+      example `<lora:SDXL_LCM_LoRA:1.0:in=0:mid=1:out=0>`  
+    - add support for LyCORIS GLora networks  
+    - add support for LoRA PEFT (*Diffusers*) networks  
+    - add support for Lora-OFT (*Kohya*) and Lyco-OFT (*Kohaku*) networks  
+    - reintroduce alternative loading method in settings: `lora_force_diffusers`  
+    - add support for `lora_fuse_diffusers` if using alternative method  
+      use if you have multiple complex loras that may be causing performance degradation  
+      as it fuses lora with model during load instead of interpreting lora on-the-fly  
+  - **CivitAI downloader** allow usage of access tokens for download of gated or private models  
+  - **Extra networks** new *settting -> extra networks -> build info on first access*  
+    indexes all networks on first access instead of server startup  
+  - **IPEX**, thanks @disty0  
+    - update to **Torch 2.1**  
+      if you get file not found errors, set `DISABLE_IPEXRUN=1` and run the webui with `--reinstall`  
+    - built-in *MKL* and *DPCPP* for IPEX, no need to install OneAPI anymore  
+    - **StableVideoDiffusion** is now supported with IPEX  
+    - **8 bit support with NNCF** on Diffusers backend  
+    - fix IPEX Optimize not applying with Diffusers backend  
+    - disable 32bit workarounds if the GPU supports 64bit  
+    - add `DISABLE_IPEXRUN` and `DISABLE_IPEX_1024_WA` environment variables  
+    - performance and compatibility improvements  
+  - **OpenVINO**, thanks @disty0  
+    - **8 bit support for CPUs**  
+    - reduce System RAM usage  
+    - update to Torch 2.1.2  
+    - add *Directory for OpenVINO cache* option to *System Paths*  
+    - remove Intel ARC specific 1024x1024 workaround  
+  - **HDR controls**  
+    - batch-aware for enhancement of multiple images or video frames  
+    - available in image tab  
+  - **Logging**
+    - additional *TRACE* logging enabled via specific env variables  
+      see <https://github.com/vladmandic/automatic/wiki/Debug> for details  
+    - improved profiling  
+      use with `--debug --profile`  
+    - log output file sizes  
+  - **Other**  
+    - **API** several minor but breaking changes to API behavior to better align response fields, thanks @Trojaner
+    - **Inpaint** add option `apply_overlay` to control if inpaint result should be applied as overlay or as-is  
+      can remove artifacts and hard edges of inpaint area but also remove some details from original  
+    - **chaiNNer** fix `NaN` issues due to autocast  
+    - **Upscale** increase limit from 4x to 8x given the quality of some upscalers  
+    - **Extra Networks** fix sort  
+    - reduced default **CFG scale** from 6 to 4 to be more out-of-the-box compatibile with LCM/Turbo models
+    - disable google fonts check on server startup  
+    - fix torchvision/basicsr compatibility  
+    - fix styles quick save  
+    - add hdr settings to metadata  
+    - improve handling of long filenames and filenames during batch processing  
+    - do not set preview samples when using via api  
+    - avoid unnecessary resizes in img2img and inpaint  
+    - safe handling of config updates avoid file corruption on I/O errors  
+    - updated `cli/simple-txt2img.py` and `cli/simple-img2img.py` scripts  
+    - save `params.txt` regardless of image save status  
+    - update built-in log monitor in ui, thanks @midcoastal  
+    - major CHANGELOG doc cleanup, thanks @JetVarimax  
+    - major INSTALL doc cleanup, thanks JetVarimax  
 
-This is a big one, with some major changes and new functionality...  
-And probably the biggest release since introduction of **Diffusers**  
+## Update for 2023-12-04
 
-Note that for this release its recommended to perform a clean install (fresh `git clone`)  
-Upgrades are still possible and supported, but above is recommended for best experience  
+Whats new? Native video in SD.Next via both **AnimateDiff** and **Stable-Video-Diffusion** - and including native MP4 encoding and smooth video outputs out-of-the-box, not just animated-GIFs.  
+Also new is support for **SDXL-Turbo** as well as new **Kandinsky 3** models and cool latent correction via **HDR controls** for any *txt2img* workflows, best-of-class **SDXL model merge** using full ReBasin methods and further mobile UI optimizations.  
 
-Changelog is massive, but do read through or you'll be missing on some very cool new functionality  
-or even free speedups and quality improvements (regardless of which workflows you're using)!  
+- **Diffusers**
+  - **IP adapter**
+    - lightweight native implementation of T2I adapters which can guide generation towards specific image style  
+    - supports most T2I models, not limited to SD 1.5  
+    - models are auto-downloaded on first use
+    - for IP adapter support in *Original* backend, use standard *ControlNet* extension  
+  - **AnimateDiff**
+    - lightweight native implementation of AnimateDiff models:  
+      *AnimateDiff 1.4, 1.5 v1, 1.5 v2, AnimateFace*
+    - supports SD 1.5 only  
+    - models are auto-downloaded on first use  
+    - for video saving support, see video support section
+    - can be combined with IP-Adapter for even better results!  
+    - for AnimateDiff support in *Original* backend, use standard *AnimateDiff* extension  
+  - **HDR latent control**, based on [article](https://huggingface.co/blog/TimothyAlexisVass/explaining-the-sdxl-latent-space#long-prompts-at-high-guidance-scales-becoming-possible)  
+    - in *Advanced* params
+    - allows control of *latent clamping*, *color centering* and *range maximization*  
+    - supported by *XYZ grid*  
+  - [SD21 Turbo](https://huggingface.co/stabilityai/sd-turbo) and [SDXL Turbo](<https://huggingface.co/stabilityai/sdxl-turbo>) support  
+    - just set CFG scale (0.0-1.0) and steps (1-3) to a very low value  
+    - compatible with original StabilityAI SDXL-Turbo or any of the newer merges
+    - download safetensors or select from networks -> reference
+  - [Stable Video Diffusion](https://huggingface.co/stabilityai/stable-video-diffusion-img2vid) and [Stable Video Diffusion XT](https://huggingface.co/stabilityai/stable-video-diffusion-img2vid-xt) support  
+    - download using built-in model downloader or simply select from *networks -> reference*  
+      support for manually downloaded safetensors models will be added later  
+    - for video saving support, see video support section
+    - go to *image* tab, enter input image and select *script* -> *stable video diffusion*
+  - [Kandinsky 3](https://huggingface.co/kandinsky-community/kandinsky-3) support  
+    - download using built-in model downloader or simply select from *networks -> reference*  
+    - this model is absolutely massive at 27.5GB at fp16, so be patient  
+    - model params count is at 11.9B (compared to SD-XL at 3.3B) and its trained on mixed resolutions from 256px to 1024px  
+    - use either model offload or sequential cpu offload to be able to use it  
+  - better autodetection of *inpaint* and *instruct* pipelines  
+  - support long seconary prompt for refiner  
+- **Video support**
+  - applies to any model that supports video generation, e.g. AnimateDiff and StableVideoDiffusion  
+  - support for **animated-GIF**, **animated-PNG** and **MP4**  
+  - GIF and PNG can be looped  
+  - MP4 can have additional padding at the start/end as well as motion-aware interpolated frames for smooth playback  
+    interpolation is done using [RIFE](https://arxiv.org/abs/2011.06294) with native implementation in SD.Next  
+    And its fast - interpolation from 16 frames with 10x frames to target 160 frames results takes 2-3sec
+  - output folder for videos is in *settings -> image paths -> video*  
+- **General**  
+  - redesigned built-in profiler  
+    - now includes both `python` and `torch` and traces individual functions  
+    - use with `--debug --profile`  
+  - **model merge** add **SD-XL ReBasin** support, thanks @AI-Casanova  
+  - further UI optimizations for **mobile devices**, thanks @iDeNoh  
+  - log level defaults to info for console and debug for log file  
+  - better prompt display in process tab  
+  - increase maximum lora cache values  
+  - fix extra networks sorting
+  - fix controlnet compatibility issues in original backend  
+  - fix img2img/inpaint paste params  
+  - fix save text file for manually saved images  
+  - fix python 3.9 compatibility issues  
+
+## Update for 2023-11-23
+
+New release, primarily focused around three major new features: full **LCM** support, completely new **Model Merge** functionality and **Stable-fast** compile support  
+Also included are several other improvements and large number of hotfixes - see full changelog for details  
+
+- **Diffusers**  
+  - **LCM** support for any *SD 1.5* or *SD-XL* model!  
+    - download [lcm-lora-sd15](https://huggingface.co/latent-consistency/lcm-lora-sdv1-5/tree/main) and/or [lcm-lora-sdxl](https://huggingface.co/latent-consistency/lcm-lora-sdxl/tree/main)  
+    - load for favorite *SD 1.5* or *SD-XL* model *(original LCM was SD 1.5 only, this is both)*  
+    - load **lcm lora** *(note: lcm lora is processed differently than any other lora)*  
+    - set **sampler** to **LCM**  
+    - set number of steps to some low number, for SD-XL 6-7 steps is normally sufficient  
+      note: LCM scheduler does not support steps higher than 50  
+    - set CFG to between 1 and 2  
+  - Add `cli/lcm-convert.py` script to convert any SD 1.5 or SD-XL model to LCM model  
+    by baking in LORA and uploading to Huggingface, thanks @Disty0  
+  - Support for [Stable Fast](https://github.com/chengzeyi/stable-fast) model compile on *Windows/Linux/WSL2* with *CUDA*  
+    See [Wiki:Benchmark](https://github.com/vladmandic/automatic/wiki/Benchmark) for details and comparison  
+    of different backends, precision modes, advanced settings and compile modes  
+    *Hint*: **70+ it/s** is possible on *RTX4090* with no special tweaks  
+  - Add additional pipeline types for manual model loads when loading from `safetensors`  
+  - Updated logic for calculating **steps** when using base/hires/refiner workflows  
+  - Improve **model offloading** for both model and sequential cpu offload when dealing with meta tensors
+  - Safe model offloading for non-standard models  
+  - Fix **DPM SDE** scheduler  
+  - Better support for SD 1.5 **inpainting** models  
+  - Add support for **OpenAI Consistency decoder VAE**
+  - Enhance prompt parsing with long prompts and support for *BREAK* keyword  
+    Change-in-behavior: new line in prompt now means *BREAK*  
+  - Add alternative Lora loading algorithm, triggered if `SD_LORA_DIFFUSERS` is set  
+- **Models**
+  - **Model merge**
+    - completely redesigned, now based on best-of-class `meh` by @s1dlx  
+      and heavily modified for additional functionality and fully integrated by @AI-Casanova (thanks!)  
+    - merge SD or SD-XL models using *simple merge* (12 methods),  
+      using one of *presets* (20 built-in presets) or custom block merge values  
+    - merge with ReBasin permutations and/or clipping protection  
+    - fully multithreaded for fastest merge possible  
+  - **Model update**  
+    - under UI -> Models - Update  
+    - scan existing models for updated metadata on CivitAI and  
+      provide download functionality for models with available  
+- **Extra networks**  
+  - Use multi-threading for 5x load speedup  
+  - Better Lora trigger words support  
+  - Auto refresh styles on change  
+- **General**  
+  - Many **mobile UI** optimizations, thanks @iDeNoh
+  - Support for **Torch 2.1.1** with CUDA 12.1 or CUDA 11.8  
+  - Configurable location for HF cache folder  
+    Default is standard `~/.cache/huggingface/hub`  
+  - Reworked parser when pasting previously generated images/prompts  
+    includes all `txt2img`, `img2img` and `override` params  
+  - Reworked **model compile**
+  - Support custom upscalers in subfolders  
+  - Add additional image info when loading image in process tab  
+  - Better file locking when sharing config and/or models between multiple instances  
+  - Handle custom API endpoints when using auth  
+  - Show logged in user in log when accessing via UI and/or API  
+  - Support `--ckpt none` to skip loading a model  
+- **XYZ grid**
+  - Add refiner options to XYZ Grid  
+  - Add option to create only subgrids in XYZ grid, thanks @midcoastal
+  - Allow custom font, background and text color in settings
+- **Fixes**  
+  - Fix `params.txt` saved before actual image
+  - Fix inpaint  
+  - Fix manual grid image save  
+  - Fix img2img init image save  
+  - Fix upscale in txt2img for batch counts when no hires is used  
+  - More uniform models paths  
+  - Safe scripts callback execution  
+  - Improved extension compatibility  
+  - Improved BF16 support  
+  - Match previews for reference models with downloaded models
+
+## Update for 2023-11-06
+
+Another pretty big release, this time with focus on new models (3 new model types), new backends and optimizations
+Plus quite a few fixes  
+
+Also, [Wiki](https://github.com/vladmandic/automatic/wiki) has been updated with new content, so check it out!  
+Some highlights: [OpenVINO](https://github.com/vladmandic/automatic/wiki/OpenVINO), [IntelArc](https://github.com/vladmandic/automatic/wiki/Intel-ARC), [DirectML](https://github.com/vladmandic/automatic/wiki/DirectML), [ONNX/Olive](https://github.com/vladmandic/automatic/wiki/ONNX-Olive)
+
+- **Diffusers**
+  - since now **SD.Next** supports **12** different model types, weve added reference model for each type in  
+    *Extra networks -> Reference* for easier select & auto-download  
+    Models can still be downloaded manually, this is just a convenience feature & a showcase for supported models  
+  - new model type: [Segmind SSD-1B](https://huggingface.co/segmind/SSD-1B)  
+    its a *distilled* model trained at 1024px, this time 50% smaller and faster version of SD-XL!  
+    (and quality does not suffer, its just more optimized)  
+    test shows batch-size:4 with 1k images at full quality used less than 6.5GB of VRAM  
+    and for further optimization, you can use built-in **TAESD** decoder,  
+    which results in batch-size:16 with 1k images using 7.9GB of VRAM
+    select from extra networks -> reference or download using built-in **Huggingface** downloader: `segmind/SSD-1B`  
+  - new model type: [Pixart-α XL 2](https://github.com/PixArt-alpha/PixArt-alpha)  
+    in medium/512px and large/1024px variations  
+    comparable in quality to SD 1.5 and SD-XL, but with better text encoder and highly optimized training pipeline  
+    so finetunes can be done in as little as 10% compared to SD/SD-XL (note that due to much larger text encoder, it is a large model)  
+    select from extra networks -> reference or download using built-in **Huggingface** downloader: `PixArt-alpha/PixArt-XL-2-1024-MS`  
+  - new model type: [LCM: Latent Consistency Models](https://github.com/openai/consistency_models)  
+    trained at 512px, but with near-instant generate in a as little as 3 steps!  
+    combined with OpenVINO, generate on CPU takes less than 5-10 seconds: <https://www.youtube.com/watch?v=b90ESUTLsRo>  
+    and absolute beast when combined with **HyperTile** and **TAESD** decoder resulting in **28 FPS**  
+    (on RTX4090 for batch 16x16 at 512px)  
+    note: set sampler to **Default** before loading model as LCM comes with its own *LCMScheduler* sampler  
+    select from extra networks -> reference or download using built-in **Huggingface** downloader: `SimianLuo/LCM_Dreamshaper_v7`  
+  - support for **Custom pipelines**, thanks @disty0  
+    download using built-in **Huggingface** downloader  
+    think of them as plugins for diffusers not unlike original extensions that modify behavior of `ldm` backend  
+    list of community pipelines: <https://github.com/huggingface/diffusers/blob/main/examples/community/README.md>  
+  - new custom pipeline: `Disty0/zero123plus-pipeline`, thanks @disty0  
+    generate 4 output images with different camera positions: front, side, top, back!  
+    for more details, see <https://github.com/vladmandic/automatic/discussions/2421>  
+  - new backend: **ONNX/Olive** *(experimental)*, thanks @lshqqytiger  
+    for details, see [WiKi](https://github.com/vladmandic/automatic/wiki/ONNX-Runtime)
+  - extend support for [Free-U](https://github.com/ChenyangSi/FreeU)  
+    improve generations quality at no cost (other than finding params that work for you)  
+- **General**  
+  - attempt to auto-fix invalid samples which occur due to math errors in lower precision  
+    example: `RuntimeWarning: invalid value encountered in cast: sample = sample.astype(np.uint8)`  
+    begone **black images** *(note: if it proves as working, this solution will need to be expanded to cover all scenarios)*  
+  - add **Lora OFT** support, thanks @antis0007 and @ai-casanova  
+  - **Upscalers**  
+    - **compile** option, thanks @disty0  
+    - **chaiNNer** add high quality models from [Helaman](https://openmodeldb.info/users/helaman)  
+  - redesigned **Progress bar** with full details on current operation  
+  - new option: *settings -> images -> keep incomplete*  
+    can be used to skip vae decode on aborted/skipped/interrupted image generations  
+  - new option: *settings -> system paths -> models*  
+    can be used to set custom base path for *all* models (previously only as cli option)  
+  - remove external clone of items in `/repositories`  
+  - **Interrogator** module has been removed from `extensions-builtin`  
+    and fully implemented (and improved) natively  
+- **UI**  
+  - UI tweaks for default themes  
+  - UI switch core font in default theme to **noto-sans**  
+    previously default font was simply *system-ui*, but it lead to too much variations between browsers and platforms  
+  - UI tweaks for mobile devices, thanks @iDeNoh  
+  - updated **Context menu**  
+    right-click on any button in action menu (e.g. generate button)  
+- **Extra networks**  
+  - sort by name, size, date, etc.  
+  - switch between *gallery* and *list* views  
+  - add tags from user metadata (in addition to tags in model metadata) for **lora**  
+  - added **Reference** models for diffusers backend  
+  - faster enumeration of all networks on server startup  
+- **Packages**
+  - updated `diffusers` to 0.22.0, `transformers` to 4.34.1  
+  - update **openvino**, thanks @disty0  
+  - update **directml**, @lshqqytiger  
+- **Compute**  
+  - **OpenVINO**:  
+    - updated to mainstream `torch` *2.1.0*  
+    - support for **ESRGAN** upscalers  
+- **Fixes**  
+  - fix **freeu** for backend original and add it to xyz grid  
+  - fix loading diffuser models in huggingface format from non-standard location  
+  - fix default styles looking in wrong location  
+  - fix missing upscaler folder on initial startup  
+  - fix handling of relative path for models  
+  - fix simple live preview device mismatch  
+  - fix batch img2img  
+  - fix diffusers samplers: dpm++ 2m, dpm++ 1s, deis  
+  - fix new style filename template  
+  - fix image name template using model name  
+  - fix image name sequence  
+  - fix model path using relative path  
+  - fix safari/webkit layour, thanks @eadnams22
+  - fix `torch-rocm` and `tensorflow-rocm` version detection, thanks @xangelix  
+  - fix **chainner** upscalers color clipping  
+  - fix for base+refiner workflow in diffusers mode: number of steps, diffuser pipe mode  
+  - fix for prompt encoder with refiner in diffusers mode  
+  - fix prompts-from-file saving incorrect metadata  
+  - fix add/remove extra networks to prompt
+  - fix before-hires step  
+  - fix diffusers switch from invalid model  
+  - force second requirements check on startup  
+  - remove **lyco**, multiple_tqdm  
+  - enhance extension compatibility for extensions directly importing codeformers  
+  - enhance extension compatibility for extensions directly accessing processing params  
+  - **css** fixes  
+  - clearly mark external themes in ui  
+  - update `typing-extensions`  
+
+## Update for 2023-10-17
+
+This is a major release, with many changes and new functionality...  
+
+Changelog is massive, but do read through or youll be missing on some very cool new functionality  
+or even free speedups and quality improvements (regardless of which workflows youre using)!  
+
+Note that for this release its recommended to perform a clean install (e.g. fresh `git clone`)  
+Upgrades are still possible and supported, but clean install is recommended for best experience  
 
 - **UI**  
   - added **change log** to UI  
@@ -22,7 +404,7 @@ or even free speedups and quality improvements (regardless of which workflows yo
   - converted submenus from checkboxes to accordion elements  
     any ui state including state of open/closed menus can be saved as default!  
     see *System -> User interface -> Set menu states*  
-  - new built-in theme **invokeai**  
+  - new built-in theme **invoked**  
     thanks @BinaryQuantumSoul  
   - add **compact view** option in settings -> user interface  
   - small visual indicator bottom right of page showing internal server job state  
@@ -51,6 +433,11 @@ or even free speedups and quality improvements (regardless of which workflows yo
       for example: *"Extra: sampler: Euler a, width: 480, height: 640, steps: 30, cfg scale: 10, clip skip: 2"*
   - **VAE**  
     - VAEs are now also listed as part of extra networks  
+    - Image preview methods have been redesigned: simple, approximate, taesd, full  
+      please set desired preview method in settings  
+    - both original and diffusers backend now support "full quality" setting  
+      if you desired model or platform does not support FP16 and/or you have a low-end hardware and cannot use FP32  
+      you can disable "full quality" in advanced params and it will likely reduce decode errors (infamous black images)  
   - **LoRA**  
     - LoRAs are now automatically filtered based on compatibility with currently loaded model  
       note that if lora type cannot be auto-determined, it will be left in the list  
@@ -60,7 +447,7 @@ or even free speedups and quality improvements (regardless of which workflows yo
   - **General**  
     - faster search, ability to show/hide/sort networks  
     - refactored subfolder handling  
-      *note*: this will trigger model hash recaclulation on first model use  
+      *note*: this will trigger model hash recalculation on first model use  
 - **Diffusers**:  
   - better pipeline **auto-detect** when loading from safetensors  
   - **SDXL Inpaint**  
@@ -93,6 +480,8 @@ or even free speedups and quality improvements (regardless of which workflows yo
     thanks @AI-Casanova  
   - better **Lora** handling  
     thanks @AI-Casanova  
+  - better **SDXL preview** quality (approx method)  
+    thanks @BlueAmulet
   - new setting: *settings -> diffusers -> force inpaint*  
     as some models behave better when in *inpaint* mode even for normal *img2img* tasks  
 - **Upscalers**:
@@ -133,12 +522,18 @@ or even free speedups and quality improvements (regardless of which workflows yo
     typical hit rate is >95% for models, loras and embeddings  
   - description from parsed model metadata is used as model description if there is no manual  
     description file present in format of *[model].txt*  
-  - to enable search, make sure all models have set hash values  
+  - to enable search for models, make sure all models have set hash values  
     *Models -> Valida -> Calculate hashes*  
 - **LoRA**
-  - for *backend:original*, lyco handler has been removed and replaced with new  
-    unified lora/lyco handler that supports all variants of loras  
+  - new unified LoRA handler for all LoRA types (lora, lyco, loha, lokr, locon, ia3, etc.)  
+    applies to both original and diffusers backend  
+    thanks @AI-Casanova for diffusers port  
+  - for *backend:original*, separate lyco handler has been removed  
 - **Compute**  
+  - **CUDA**:  
+    - default updated to `torch` *2.1.0* with cuda *12.1*  
+    - testing moved to `torch` *2.2.0-dev/cu122*  
+    - check out *generate context menu -> show nvml* for live gpu stats (memory, power, temp, clock, etc.)
   - **Intel Arc/IPEX**:  
     - tons of optimizations, built-in binary wheels for Windows  
       i have to say, intel arc/ipex is getting to be quite a player, especially with openvino  
@@ -146,25 +541,54 @@ or even free speedups and quality improvements (regardless of which workflows yo
   - **AMD ROCm**:  
     - updated installer to support detect `ROCm` *5.4/5.5/5.6/5.7*  
     - support for `torch-rocm-5.7`
-  - **CUDA**:  
-    - testing moved to `torch` *2.2.0-dev/cu121*  
+  - **xFormers**:
+    - default updated to *0.0.23*  
+    - note that latest xformers are still not compatible with cuda 12.1  
+      recommended to use torch 2.1.0 with cuda 11.8  
+      if you attempt to use xformers with cuda 12.1, it will force a full xformers rebuild on install  
+      which can take a very long time and may/may-not work  
+    - added cmd param `--use-xformers` to force usage of exformers  
   - **GC**:  
     - custom garbage collect threshold to reduce vram memory usage, thanks @Disty0  
       see *settings -> compute -> gc*  
 - **Inference**  
   - new section in **settings**  
+    - [HyperTile](https://github.com/tfernd/HyperTile): new!  
+      available for *diffusers* and *original* backends  
+      massive (up to 2x) speed-up your generations for free :)  
+      *note: hypertile is not compatible with any extension that modifies processing parameters such as resolution*  
+      thanks @tfernd
+    - [Free-U](https://github.com/ChenyangSi/FreeU): new!  
+      available for *diffusers* and *original* backends  
+      improve generations quality at no cost (other than finding params that work for you)  
+      *note: temporarily disabled for diffusers pending release of diffusers==0.22*  
+      thanks @ljleb  
     - [Token Merging](https://github.com/dbolya/tomesd): not new, but updated  
       available for *diffusers* and *original* backends  
       speed-up your generations by merging redundant tokens  
       speed up will depend on how aggressive you want to be with token merging  
-    - [Free-U](https://github.com/ChenyangSi/FreeU): new!  
-      available for *diffusers* and *original* backends  
-      improve generations quality at no cost (other than finding params that work for you)  
-      thanks @ljleb
-    - [HyperTile](https://github.com/tfernd/HyperTile): new!  
-      available for *diffusers* and *original* backends  
-      2x speed-up your generations for free :)
-      thanks @tfernd
+    - **Batch mode**  
+      new option *settings -> inference -> batch mode*  
+      when using img2img process batch, optionally process multiple images in batch in parallel  
+      thanks @Symbiomatrix
+- **NSFW Detection/Censor**  
+  - install extension: [NudeNet](https://github.com/vladmandic/sd-extension-nudenet)  
+    body part detection, image metadata, advanced censoring, etc...  
+    works for *text*, *image* and *process* workflows  
+    more in the extension notes  
+- **Extensions**
+  - automatic discovery of new extensions on github  
+    no more waiting for them to appear in index!
+  - new framework for extension validation  
+    extensions ui now shows actual status of extensions for reviewed extensions  
+    if you want to contribute/flag/update extension status, reach out on github or discord  
+  - better overall compatibility with A1111 extensions (up to a point)  
+  - [MultiDiffusion](https://github.com/pkuliyi2015/multidiffusion-upscaler-for-automatic1111)  
+    has been removed from list of built-in extensions  
+    you can still install it manually if desired  
+  - [LyCORIS]<https://github.com/KohakuBlueleaf/a1111-sd-webui-lycoris>  
+    has been removed from list of built-in extensions  
+    it is considered obsolete given that all functionality is now built-in  
 - **General**  
   - **Startup**  
     - all main CLI parameters can now be set as environment variable as well  
@@ -185,10 +609,15 @@ or even free speedups and quality improvements (regardless of which workflows yo
     - add end-to-end example how to use API: `cli/simple-txt2img.js`  
       covers txt2img, upscale, hires, refiner  
   - **train.py**
-    - wrapper script around built-in **kohya's lora** training script  
+    - wrapper script around built-in **kohyas lora** training script  
       see `cli/train.py --help`  
       new support for sd and sdxl, thanks @evshiron  
       new support for full offline mode (without sdnext server running)  
+- **Themes**
+  - all built-in themes are fully supported:  
+    - *black-teal (default), light-teal, black-orange, invoked, amethyst-nightfall, midnight-barbie*  
+  - if youre using any **gradio default** themes or a **3rd party** theme or  that are not optimized for SD.Next, you may experience issues  
+    default minimal style has been updated for compatibility, but actual styling is completely outside of SD.Next control  
 
 ## Update for 2023-09-13
 
@@ -208,7 +637,7 @@ Major changes how **hires** works as well as support for a very interesting new 
     but operations are really resource intensive as it includes: *base->decode->upscale->encode->hires->refine*
   - all combinations of: decode full/quick + upscale none/latent/non-latent + hires on/off + refiner on/off  
     should be supported, but given the number of combinations, issues are possible  
-  - all operations are captured in image medata
+  - all operations are captured in image metadata
 - diffusers:
   - allow loading of sd/sdxl models from safetensors without online connectivity
   - support for new model: [wuerstchen](https://huggingface.co/warp-ai/wuerstchen)  
@@ -243,7 +672,7 @@ One week later, another large update!
 - system:  
   - full **python 3.11** support  
     note that changing python version does require reinstall  
-    and if you're already on python 3.10, really no need to upgrade  
+    and if youre already on python 3.10, really no need to upgrade  
 - themes:  
   - new default theme: **black-teal**  
   - new light theme: **light-teal**  
@@ -267,9 +696,9 @@ One week later, another large update!
     thanks @ai-casanova for porting compel/sdxl code  
   - mix&match **base** and **refiner** models (*experimental*):  
     most of those are "because why not" and can result in corrupt images, but some are actually useful  
-    also note that if you're not using actual refiner model, you need to bump refiner steps  
+    also note that if youre not using actual refiner model, you need to bump refiner steps  
     as normal models are not designed to work with low step count  
-    and if you're having issues, try setting prompt parser to "fixed attention" as majority of problems  
+    and if youre having issues, try setting prompt parser to "fixed attention" as majority of problems  
     are due to token mismatches when using prompt attention  
     - any sd15 + any sd15  
     - any sd15 + sdxl-refiner  
@@ -370,18 +799,18 @@ Smaller update, but with some breaking changes (to prepare for future larger fun
     thanks @evshiron  
   - fix **img2img** resizing (applies to *original, diffusers, hires*)  
   - config change: main `config.json` no longer contains entire configuration  
-    but only differences from defaults (simmilar to recent change performed to `ui-config.json`)  
+    but only differences from defaults (similar to recent change performed to `ui-config.json`)  
 - diffusers:
   - enable **batch img2img** workflows  
 - original:  
   - new samplers: **dpm++ 3M sde** (standard and karras variations)  
     enable in *settings -> samplers -> show samplers*
-  - expose always/never discard penultimage sigma  
+  - expose always/never discard penultimate sigma  
     enable in *settings -> samplers*  
 
 ## Update for 2023-08-11
 
-This is a big one that's been cooking in `dev` for a while now, but finally ready for release...
+This is a big one thats been cooking in `dev` for a while now, but finally ready for release...
 
 - diffusers:
   - **pipeline autodetect**
@@ -427,7 +856,7 @@ Another minor update, but it unlocks some cool new items...
 Smaller release, but IMO worth a post...
 
 - diffusers:
-  - sd-xl lora's are now supported!
+  - sd-xl loras are now supported!
   - memory optimizations: Enhanced sequential CPU offloading, model CPU offload, FP16 VAE
     - significant impact if running SD-XL (for example, but applies to any model) with only 8GB VRAM
   - update packages
@@ -462,7 +891,7 @@ Actual changelog is:
   - add backend and operation info to metadata
 
 - diffusers:
-  - we're out of experimental phase and diffusers backend is considered stable  
+  - were out of experimental phase and diffusers backend is considered stable  
   - sd-xl: support for **sd-xl 1.0** official model
   - sd-xl: loading vae now applies to both base and refiner and saves a bit of vram  
   - sd-xl: denoising_start/denoising_end
@@ -477,7 +906,7 @@ Actual changelog is:
   - vae: enable loading of pure-safetensors vae files without config  
     also enable *automatic* selection to work with diffusers  
   - sd-xl: initial lora support  
-    right now this applies to official lora released by **stability-ai**, support for **kohya's** lora is expected soon  
+    right now this applies to official lora released by **stability-ai**, support for **kohyas** lora is expected soon  
   - implement img2img and inpainting (experimental)  
     actual support and quality depends on model  
     it works as expected for sd 1.5, but not so much for sd-xl for now  
@@ -495,7 +924,7 @@ Actual changelog is:
 
 ## Update for 2023-07-18
 
-While we're waiting for official SD-XL release, here's another update with some fixes and enhancements...
+While were waiting for official SD-XL release, heres another update with some fixes and enhancements...
 
 - **global**
   - image save: option to add invisible image watermark to all your generated images  
@@ -634,7 +1063,7 @@ A bit bigger update this time, but contained to specific areas...
 - **live server log monitoring** in ui  
   configurable via settings -> live preview  
 - new **extra networks interface**  
-  *note: if you're using a 3rd party ui extension for extra networks, it will likely need to be updated to work with new interface*
+  *note: if youre using a 3rd party ui extension for extra networks, it will likely need to be updated to work with new interface*
   - display in front of main ui, inline with main ui or as a sidebar  
   - lazy load thumbnails  
     drastically reduces load times for large number of extra networks  
@@ -657,7 +1086,7 @@ A bit bigger update this time, but contained to specific areas...
 
 ## Update for 2023-06-20
 
-This one is less relevant for standard users, but pretty major if you're running an actual server  
+This one is less relevant for standard users, but pretty major if youre running an actual server  
 But even if not, it still includes bunch of cumulative fixes since last release - and going by number of new issues, this is probably the most stable release so far...
 (next one is not going to be as stable, but it will be fun :) )
 
@@ -677,11 +1106,11 @@ Second stage of a jumbo merge from upstream plus few minor changes...
 - simplify token merging  
 - reorganize some settings  
 - all updates from upstream: **A1111** v1.3.2 [df004be] *(latest release)*  
-  pretty much nothing major that i haven't released in previous versions, but its still a long list of tiny changes  
+  pretty much nothing major that i havent released in previous versions, but its still a long list of tiny changes  
   - skipped/did-not-port:  
     add separate hires prompt: unnecessarily complicated and spread over large number of commits due to many regressions  
-    allow external scripts to add cross-optimization methods: dangerous and i don't see a use case for it so far  
-    load extension info in threads: unnecessary as other optimizations i've already put place perform equally good  
+    allow external scripts to add cross-optimization methods: dangerous and i dont see a use case for it so far  
+    load extension info in threads: unnecessary as other optimizations ive already put place perform equally good  
   - broken/reverted:  
     sub-quadratic optimization changes  
 
@@ -716,7 +1145,7 @@ Both some **new functionality** as well as **massive merges** from upstream
 - updated **settings** tab functionality, thanks @gegell  
   with real-time monitor for all new and/or updated settings  
 - **launcher** will now warn if application owned files are modified  
-  you are free to add any user files, but do not modify app files unless you're sure in what you're doing  
+  you are free to add any user files, but do not modify app files unless youre sure in what youre doing  
 - add more profiling for scripts/extensions so you can see what takes time  
   this applies both to initial load as well as execution  
 - experimental `sd_model_dict` setting which allows you to load model dictionary  
@@ -734,9 +1163,9 @@ that caused my phone to go crazy with notifications over the weekend...
 - new **vae decode** method to help with larger batch sizes, thanks @bigdog  
 - new setting -> lora -> **use lycoris to handle all lora types**  
   this is still experimental, but the goal is to obsolete old built-in lora module  
-  as it doesn't understand many new loras and built-in lyco module can handle it all  
+  as it doesnt understand many new loras and built-in lyco module can handle it all  
 - somewhat optimize browser page loading  
-  still slower than i'd want, but gradio is pretty bad at this  
+  still slower than id want, but gradio is pretty bad at this  
 - profiling of scripts/extensions callbacks  
   you can now see how much or pre/post processing is done, not just how long generate takes  
 - additional exception handling so bad exception does not crash main app  
@@ -792,17 +1221,17 @@ Some quality-of-life improvements...
   - `cuda` => Scaled-Dot-Product
   - `rocm` => Sub-quadratic
   - `directml` => Sub-quadratic
-  - `ipex` => InvokeAI's
-  - `mps` => Doggettx's
-  - `cpu` => Doggettx's
+  - `ipex` => invokeais
+  - `mps` => Doggettxs
+  - `cpu` => Doggettxs
 - optimize logging  
 - optimize profiling  
   now includes startup profiling as well as `cuda` profiling during generate  
 - minor lightbox improvements  
-- bugfixes...i don't recall when was a release with at least several of those  
+- bugfixes...i dont recall when was a release with at least several of those  
 
 other than that - first stage of [Diffusers](https://github.com/huggingface/diffusers) integration is now in master branch  
-i don't recommend anyone to try it (and dont even think reporting issues for it)  
+i dont recommend anyone to try it (and dont even think reporting issues for it)  
 but if anyone wants to contribute, take a look at [project page](https://github.com/users/vladmandic/projects/1/views/1)
 
 ## Update for 2023-05-23
@@ -855,11 +1284,11 @@ but hopefully it will go ok...
 ## Update for 2023-05-15
 
 - major work on **prompt parsing**
-  this can cause some differences in results compared to what you're used to, but its all about fixes & improvements
+  this can cause some differences in results compared to what youre used to, but its all about fixes & improvements
   - prompt parser was adding commas and spaces as separate words and tokens and/or prefixes
   - negative prompt weight using `[word:weight]` was ignored, it was always `0.909`
   - bracket matching was anything but correct. complex nested attention brackets are now working.
-  - btw, if you run with `--debug` flag, you'll now actually see parsed prompt & schedule
+  - btw, if you run with `--debug` flag, youll now actually see parsed prompt & schedule
 - updated all scripts in `/cli`  
 - add option in settings to force different **latent sampler** instead of using primary only
 - add **interrupt/skip** capabilities to process images
@@ -910,7 +1339,7 @@ Again, few days later...
 - reviewed/ported **all** commits from **A1111** upstream  
   some a few are not applicable as i already have alternative implementations  
   and very few i choose not to implement (save/restore last-known-good-config is a bad hack)  
-  otherwise, we're fully up to date (its doesn't show on fork status as code merges were mostly manual due to conflicts)  
+  otherwise, were fully up to date (it doesnt show on fork status as code merges were mostly manual due to conflicts)  
   but...due to sheer size of the updates, this may introduce some temporary issues  
 - redesigned server restart function  
   now available and working in ui  
@@ -937,19 +1366,19 @@ Been a bit quieter for last few days as changes were quite significant, but fina
   Maintained by <https://github.com/Linaqruf/sd-notebook-collection>
 - Fixes, fixes, fixes...
 
-To take advantage of new out-of-the-box tunings, its recommended to delete your `config.json` so new defaults are applied. Its not necessary, but otherwise you may need to play with UI Settings to get the best of Intel ARC, TorchML, ROCm or Apple M1/M2.
+To take advantage of new out-of-the-box tunings, its recommended to delete your `config.json` so new defaults are applied. its not necessary, but otherwise you may need to play with UI Settings to get the best of Intel ARC, TorchML, ROCm or Apple M1/M2.
 
 ## Update for 2023-04-27
 
 a bit shorter list as:
 
-- i've been busy with bugfixing  
+- ive been busy with bugfixing  
   there are a lot of them, not going to list each here.  
   but seems like critical issues backlog is quieting down and soon i can focus on new features development.  
-- i've started collaboration with couple of major projects,
+- ive started collaboration with couple of major projects,
   hopefully this will accelerate future development.
 
-what's new:
+whats new:
 
 - ability to view/add/edit model description shown in extra networks cards  
 - add option to specify fallback sampler if primary sampler is not compatible with desired operation  
@@ -1010,7 +1439,7 @@ what's new:
 - merge tomesd token merging  
 - merge 23 PRs pending from a1111 backlog (!!)
 
-*expect shorter updates for the next few days as i'll be partially ooo*
+*expect shorter updates for the next few days as ill be partially ooo*
 
 ## Update for 2023-04-20
 
@@ -1084,7 +1513,7 @@ note: if you previously had command line optimizations such as --no-half, those 
 ## Update for 2023-04-15
 
 - update default values
-- remove `ui-config.json` from repo, its not fully under user control
+- remove `ui-config.json` from repo, its now fully under user control
 - updated extensions manager
 - updated locon/lycoris plugin
 - enable quick launch by default
@@ -1117,7 +1546,7 @@ This has been pending for a while, but finally uploaded some massive changes
     Platform specific wrapper scripts that starts `launch.py` in Python virtual environment  
     *Note*: Server can run without virtual environment, but it is recommended to use it  
     This is carry-over from original repo  
-    **If you're unsure which launcher to use, this is the one you want**  
+    **If youre unsure which launcher to use, this is the one you want**  
   - `launch.py`:  
     Main startup script  
     Can be used directly to start server in manually activated `venv` or to run it without `venv`  

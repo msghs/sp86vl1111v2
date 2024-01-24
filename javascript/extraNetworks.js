@@ -1,68 +1,63 @@
-let globalPopup = null;
-let globalPopupInner = null;
-let previousCard = null;
 const activePromptTextarea = {};
-const re_extranet = /<([^:]+:[^:]+):[\d\.]+>/;
-const re_extranet_g = /\s+<([^:]+:[^:]+):[\d\.]+>/g;
+let sortVal = 0;
 
-const getENActiveTab = () => gradioApp().getElementById('tab_txt2img').style.display === 'block' ? 'txt2img' : 'img2img';
+// helpers
 
-function requestGet(url, data, handler, errorHandler) {
+const requestGet = (url, data, handler) => {
   const xhr = new XMLHttpRequest();
   const args = Object.keys(data).map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(data[k])}`).join('&');
   xhr.open('GET', `${url}?${args}`, true);
   xhr.onreadystatechange = () => {
     if (xhr.readyState === 4) {
-      if (xhr.status === 200) {
-        try {
-          const js = JSON.parse(xhr.responseText);
-          handler(js);
-        } catch (error) {
-          console.error(error);
-          errorHandler();
-        }
-      } else {
-        errorHandler();
-      }
+      if (xhr.status === 200) handler(JSON.parse(xhr.responseText));
+      else console.error(`Request: url=${url} status=${xhr.status} err`);
     }
   };
-  const js = JSON.stringify(data);
-  xhr.send(js);
-}
+  xhr.send(JSON.stringify(data));
+};
 
-function popup(contents) {
-  if (!globalPopup) {
-    globalPopup = document.createElement('div');
-    globalPopup.onclick = () => { globalPopup.style.display = 'none'; };
-    globalPopup.classList.add('global-popup');
-    const close = document.createElement('div');
-    close.classList.add('global-popup-close');
-    close.onclick = () => { globalPopup.style.display = 'none'; };
-    close.title = 'Close';
-    globalPopup.appendChild(close);
-    globalPopupInner = document.createElement('div');
-    globalPopupInner.onclick = (event) => { event.stopPropagation(); return false; };
-    globalPopupInner.classList.add('global-popup-inner');
-    globalPopup.appendChild(globalPopupInner);
-    gradioApp().appendChild(globalPopup);
-  }
-  globalPopupInner.innerHTML = '';
-  globalPopupInner.appendChild(contents);
-  globalPopup.style.display = 'flex';
-}
+const getENActiveTab = () => {
+  if (gradioApp().getElementById('tab_txt2img').style.display === 'block') return 'txt2img';
+  if (gradioApp().getElementById('tab_img2img').style.display === 'block') return 'img2img';
+  if (gradioApp().getElementById('tab_control').style.display === 'block') return 'control';
+  return '';
+};
 
-function readCardMetadata(event, extraPage, cardName) {
-  requestGet('./sd_extra_networks/metadata', { page: extraPage, item: cardName }, (data) => {
-    if (data?.metadata) {
-      if (typeof (data?.metadata) !== 'string') data.metadata = JSON.stringify(data.metadata, null, 2);
-      const elem = document.createElement('pre');
-      elem.classList.add('popup-metadata');
-      elem.textContent = data.metadata;
-      popup(elem);
-    }
-  }, () => { });
+const getENActivePage = () => {
+  const tabname = getENActiveTab();
+  const page = gradioApp().querySelector(`#${tabname}_extra_networks > .tabs > .tab-nav > .selected`);
+  const pageName = page ? page.innerText : '';
+  const btnApply = gradioApp().getElementById(`${tabname}_extra_apply`);
+  if (btnApply) btnApply.style.display = pageName === 'Style' ? 'inline-flex' : 'none';
+  return pageName;
+};
+
+const setENState = (state) => {
+  if (!state) return;
+  state.tab = getENActiveTab();
+  state.page = getENActivePage();
+  // log('setENState', state);
+  const el = gradioApp().querySelector(`#${state.tab}_extra_state  > label > textarea`);
+  el.value = JSON.stringify(state);
+  updateInput(el);
+};
+
+// methods
+
+function showCardDetails(event) {
+  console.log('showCardDetails', event);
+  const tabname = getENActiveTab();
+  const btn = gradioApp().getElementById(`${tabname}_extra_details_btn`);
+  btn.click();
   event.stopPropagation();
   event.preventDefault();
+}
+
+function getCardDetails(...args) {
+  const el = event?.target?.parentElement?.parentElement;
+  if (el?.classList?.contains('card')) setENState({ op: 'getCardDetails', item: el.dataset.name });
+  else setENState({ op: 'getCardDetails', item: null });
+  return [...args];
 }
 
 function readCardTags(el, tags) {
@@ -70,15 +65,16 @@ function readCardTags(el, tags) {
     e.preventDefault();
     e.stopPropagation();
     const textarea = activePromptTextarea[getENActiveTab()];
-    if (textarea.value.indexOf(tag) !== -1) textarea.value = textarea.value.replace(tag, '');
+    if (textarea.value.indexOf(` ${tag}`) !== -1) textarea.value = textarea.value.replace(` ${tag}`, '');
+    else if (textarea.value.indexOf(`${tag} `) !== -1) textarea.value = textarea.value.replace(` ${tag} `, '');
     else textarea.value += ` ${tag}`;
     updateInput(textarea);
   };
   if (tags.length === 0) return;
   const cardTags = tags.split('|');
-  if (cardTags.length === 0) return;
+  if (!cardTags || cardTags.length === 0) return;
   const tagsEl = el.getElementsByClassName('tags')[0];
-  if (tagsEl.children.length > 0) return;
+  if (!tagsEl?.children || tagsEl.children.length > 0) return;
   for (const tag of cardTags) {
     const span = document.createElement('span');
     span.classList.add('tag');
@@ -88,112 +84,268 @@ function readCardTags(el, tags) {
   }
 }
 
-function readCardInformation(event, extraPage, cardName) {
-  requestGet('./sd_extra_networks/info', { page: extraPage, item: cardName }, (data) => {
-    if (data?.info && (typeof (data?.info) === 'string')) {
-      const elem = document.createElement('pre');
-      elem.classList.add('popup-metadata');
-      elem.textContent = data.info;
-      popup(elem);
-    }
-  }, () => { });
-  event.stopPropagation();
-  event.preventDefault();
+function readCardDescription(page, item) {
+  requestGet('/sd_extra_networks/description', { page, item }, (data) => {
+    const tabname = getENActiveTab();
+    const description = gradioApp().querySelector(`#${tabname}_description > label > textarea`);
+    description.value = data?.description?.trim() || '';
+    // description.focus();
+    updateInput(description);
+    setENState({ op: 'readCardDescription', page, item });
+  });
 }
 
-function readCardDescription(filename, descript) {
-  const tabname = getENActiveTab();
-  const fn = gradioApp().querySelector(`#${tabname}_description_filename  > label > textarea`);
-  const description = gradioApp().querySelector(`#${tabname}_description > label > textarea`);
-  fn.value = filename;
-  description.value = descript?.trim() || '';
-  description.focus();
-  updateInput(fn);
-  updateInput(description);
+function getCardsForActivePage() {
+  const pagename = getENActivePage();
+  if (!pagename) return [];
+  const allCards = Array.from(gradioApp().querySelectorAll('.extra-network-cards > .card'));
+  const cards = allCards.filter((el) => el.dataset.page.toLowerCase().includes(pagename.toLowerCase()));
+  log('getCardsForActivePage', pagename, cards.length);
+  return allCards;
 }
 
-function saveCardPreview(event) {
-  const tabname = getENActiveTab();
-  const textarea = gradioApp().querySelector(`#${tabname}_preview_filename  > label > textarea`);
-  const button = gradioApp().getElementById(`${tabname}_save_preview`);
-  const el = event?.target?.parentElement?.parentElement?.parentElement;
-  if (el?.classList?.contains('card')) {
-    textarea.value = el.dataset.filename;
-    updateInput(textarea);
-    button.click();
-  }
-  event.stopPropagation();
-  event.preventDefault();
-}
-
-function saveCardDescription(event) {
-  const tabname = getENActiveTab();
-  const el = event?.target?.parentElement?.parentElement?.parentElement;
-  if (el?.classList?.contains('card')) el.dataset.description = gradioApp().getElementById(`${tabname}_description`)?.children[0].children[1].value;
-  const button = gradioApp().getElementById(`${tabname}_save_description`);
-  button.click();
-  event.stopPropagation();
-  event.preventDefault();
-}
-
-async function filterExtraNetworksForTab(tabname, searchTerm) {
+async function filterExtraNetworksForTab(searchTerm) {
   let found = 0;
   let items = 0;
   const t0 = performance.now();
-  const cards = Array.from(gradioApp().querySelectorAll(`#${tabname}_extra_tabs div.card`));
-  cards.forEach((elem) => {
-    items += 1;
-    if (searchTerm === '') {
-      elem.style.display = '';
-    } else {
-      let text = `${elem.querySelector('.name').textContent.toLowerCase()} ${elem.querySelector('.search_term').textContent}`;
-      text = text.toLowerCase().replace('models--', 'Diffusers').replace('\\', '/');
-      if (text.indexOf(searchTerm) === -1) {
-        elem.style.display = 'none';
-      } else {
+  const pagename = getENActivePage();
+  if (!pagename) return;
+  const allPages = Array.from(gradioApp().querySelectorAll('.extra-network-cards'));
+  const pages = allPages.filter((el) => el.id.toLowerCase().includes(pagename.toLowerCase()));
+  for (const pg of pages) {
+    const cards = Array.from(pg.querySelectorAll('.card') || []);
+    cards.forEach((elem) => {
+      items += 1;
+      if (searchTerm === '') {
         elem.style.display = '';
-        found += 1;
+      } else {
+        let text = elem.dataset.search.toLowerCase();
+        text = text.toLowerCase().replace('models--', 'Diffusers').replace('\\', '/');
+        if (text.indexOf(searchTerm) === -1) {
+          elem.style.display = 'none';
+        } else {
+          elem.style.display = '';
+          found += 1;
+        }
       }
-    }
-  });
+    });
+  }
   const t1 = performance.now();
   if (found > 0) log(`filterExtraNetworks: text=${searchTerm} items=${items} match=${found} time=${Math.round(1000 * (t1 - t0)) / 1000000}`);
   else log(`filterExtraNetworks: text=all items=${items} time=${Math.round(1000 * (t1 - t0)) / 1000000}`);
 }
 
+function tryToRemoveExtraNetworkFromPrompt(textarea, text) {
+  const re_extranet = /<([^:]+:[^:]+):[\d\.]+>/;
+  const re_extranet_g = /\s+<([^:]+:[^:]+):[\d\.]+>/g;
+  let m = text.match(re_extranet);
+  let replaced = false;
+  let newTextareaText;
+  if (m) {
+    const partToSearch = m[1];
+    newTextareaText = textarea.value.replaceAll(re_extranet_g, (found) => {
+      m = found.match(re_extranet);
+      if (m[1] === partToSearch) {
+        replaced = true;
+        return '';
+      }
+      return found;
+    });
+  } else {
+    newTextareaText = textarea.value.replaceAll(new RegExp(text, 'g'), (found) => {
+      if (found === text) {
+        replaced = true;
+        return '';
+      }
+      return found;
+    });
+  }
+  if (replaced) {
+    textarea.value = newTextareaText;
+    return true;
+  }
+  return false;
+}
+
+function sortExtraNetworks() {
+  const sortDesc = ['Name [A-Z]', 'Name [Z-A]', 'Date [Newest]', 'Date [Oldest]', 'Size [Largest]', 'Size [Smallest]'];
+  const pagename = getENActivePage();
+  if (!pagename) return 'sort error: unknown page';
+  const allPages = Array.from(gradioApp().querySelectorAll('.extra-network-cards'));
+  const pages = allPages.filter((el) => el.id.toLowerCase().includes(pagename.toLowerCase()));
+  let num = 0;
+  for (const pg of pages) {
+    const cards = Array.from(pg.querySelectorAll('.card') || []);
+    num = cards.length;
+    if (num === 0) return 'sort: no cards';
+    cards.sort((a, b) => { // eslint-disable-line no-loop-func
+      switch (sortVal) {
+        case 0: return a.dataset.search ? a.dataset.search.localeCompare(b.dataset.search) : 0;
+        case 1: return b.dataset.search ? b.dataset.search.localeCompare(a.dataset.search) : 0;
+        case 2: return a.dataset.mtime && !isNaN(a.dataset.mtime) ? parseFloat(b.dataset.mtime) - parseFloat(a.dataset.mtime) : 0;
+        case 3: return b.dataset.mtime && !isNaN(b.dataset.mtime) ? parseFloat(a.dataset.mtime) - parseFloat(b.dataset.mtime) : 0;
+        case 4: return a.dataset.size && !isNaN(a.dataset.size) ? parseFloat(b.dataset.size) - parseFloat(a.dataset.size) : 0;
+        case 5: return b.dataset.size && !isNaN(b.dataset.size) ? parseFloat(a.dataset.size) - parseFloat(b.dataset.size) : 0;
+      }
+      return 0;
+    });
+    for (const card of cards) pg.appendChild(card);
+  }
+  const desc = sortDesc[sortVal];
+  sortVal = (sortVal + 1) % sortDesc.length;
+  log('sortExtraNetworks', pagename, num, desc);
+  return `sort page ${pagename} cards ${num} by ${desc}`;
+}
+
+function refreshENInput(tabname) {
+  log('refreshExtraNetworks', tabname, gradioApp().querySelector(`#${tabname}_extra_networks textarea`)?.value);
+  gradioApp().querySelector(`#${tabname}_extra_networks textarea`)?.dispatchEvent(new Event('input'));
+}
+
+function cardClicked(textToAdd, allowNegativePrompt) {
+  const tabname = getENActiveTab();
+  const textarea = allowNegativePrompt ? activePromptTextarea[tabname] : gradioApp().querySelector(`#${tabname}_prompt > label > textarea`);
+  if (textarea.value.indexOf(textToAdd) !== -1) textarea.value = textarea.value.replace(textToAdd, '');
+  else textarea.value += textToAdd;
+  updateInput(textarea);
+}
+
+function extraNetworksSearchButton(event) {
+  const tabname = getENActiveTab();
+  const searchTextarea = gradioApp().querySelector(`#${tabname}_extra_search textarea`);
+  const button = event.target;
+  const text = button.classList.contains('search-all') ? '' : `${button.textContent.trim()}/`;
+  searchTextarea.value = text;
+  updateInput(searchTextarea);
+}
+
+let desiredStyle = '';
+function selectStyle(name) {
+  desiredStyle = name;
+  const tabname = getENActiveTab();
+  const button = gradioApp().querySelector(`#${tabname}_styles_select`);
+  button.click();
+}
+
+function applyStyles(styles) {
+  let newStyles = [];
+  if (styles) newStyles = Array.isArray(styles) ? styles : [styles];
+  const index = newStyles.indexOf(desiredStyle);
+  if (index > -1) newStyles.splice(index, 1);
+  else newStyles.push(desiredStyle);
+  return newStyles.join('|');
+}
+
+function quickApplyStyle() {
+  const tabname = getENActiveTab();
+  const btnApply = gradioApp().getElementById(`${tabname}_extra_apply`);
+  if (btnApply) btnApply.click();
+}
+
+function quickSaveStyle() {
+  const tabname = getENActiveTab();
+  const btnSave = gradioApp().getElementById(`${tabname}_extra_quicksave`);
+  if (btnSave) btnSave.click();
+}
+
+let enDirty = false;
+function closeDetailsEN(args) {
+  // log('closeDetailsEN');
+  enDirty = true;
+  const tabname = getENActiveTab();
+  const btnClose = gradioApp().getElementById(`${tabname}_extra_details_close`);
+  if (btnClose) setTimeout(() => btnClose.click(), 100);
+  const btnRefresh = gradioApp().getElementById(`${tabname}_extra_refresh`);
+  if (btnRefresh && enDirty) setTimeout(() => btnRefresh.click(), 100);
+  return args;
+}
+
+function refeshDetailsEN(args) {
+  log(`refeshDetailsEN: ${enDirty}`);
+  const tabname = getENActiveTab();
+  const btnRefresh = gradioApp().getElementById(`${tabname}_extra_refresh`);
+  if (btnRefresh && enDirty) setTimeout(() => btnRefresh.click(), 100);
+  enDirty = false;
+  return args;
+}
+
+// refresh on en show
+function refreshENpage() {
+  if (getCardsForActivePage().length === 0) {
+    log('refreshENpage');
+    const tabname = getENActiveTab();
+    const btnRefresh = gradioApp().getElementById(`${tabname}_extra_refresh`);
+    if (btnRefresh) btnRefresh.click();
+  }
+}
+
+// init
 function setupExtraNetworksForTab(tabname) {
-  gradioApp().querySelector(`#${tabname}_extra_tabs`).classList.add('extra-networks');
-  const tabs = gradioApp().querySelector(`#${tabname}_extra_tabs > div`);
-  const search = gradioApp().querySelector(`#${tabname}_extra_search textarea`);
-  const refresh = gradioApp().getElementById(`${tabname}_extra_refresh`);
-  const description = gradioApp().getElementById(`${tabname}_description`);
-  const close = gradioApp().getElementById(`${tabname}_extra_close`);
+  let tabs = gradioApp().querySelector(`#${tabname}_extra_tabs`);
+  if (tabs) tabs.classList.add('extra-networks');
   const en = gradioApp().getElementById(`${tabname}_extra_networks`);
-  search.classList.add('search');
-  description.classList.add('description');
-  tabs.appendChild(refresh);
-  tabs.appendChild(close);
+  tabs = gradioApp().querySelector(`#${tabname}_extra_tabs > div`);
+  if (!tabs) return;
+
+  // buttons
+  const btnRefresh = gradioApp().getElementById(`${tabname}_extra_refresh`);
+  const btnScan = gradioApp().getElementById(`${tabname}_extra_scan`);
+  const btnSave = gradioApp().getElementById(`${tabname}_extra_save`);
+  const btnClose = gradioApp().getElementById(`${tabname}_extra_close`);
+  const btnSort = gradioApp().getElementById(`${tabname}_extra_sort`);
+  const btnView = gradioApp().getElementById(`${tabname}_extra_view`);
+  const btnModel = gradioApp().getElementById(`${tabname}_extra_model`);
+  const btnApply = gradioApp().getElementById(`${tabname}_extra_apply`);
+  const buttons = document.createElement('span');
+  buttons.classList.add('buttons');
+  if (btnRefresh) buttons.appendChild(btnRefresh);
+  if (btnModel) buttons.appendChild(btnModel);
+  if (btnApply) buttons.appendChild(btnApply);
+  if (btnScan) buttons.appendChild(btnScan);
+  if (btnSave) buttons.appendChild(btnSave);
+  if (btnSort) buttons.appendChild(btnSort);
+  if (btnView) buttons.appendChild(btnView);
+  if (btnClose) buttons.appendChild(btnClose);
+  btnModel.onclick = () => btnModel.classList.toggle('toolbutton-selected');
+  tabs.appendChild(buttons);
+
+  // details
+  const detailsImg = gradioApp().getElementById(`${tabname}_extra_details_img`);
+  const detailsClose = gradioApp().getElementById(`${tabname}_extra_details_close`);
+  if (detailsImg && detailsClose) {
+    detailsImg.title = 'Close details';
+    detailsImg.onclick = () => detailsClose.click();
+  }
+
+  // search and description
   const div = document.createElement('div');
   div.classList.add('second-line');
   tabs.appendChild(div);
-  div.appendChild(search);
-  div.appendChild(description);
+  const txtSearch = gradioApp().querySelector(`#${tabname}_extra_search`);
+  const txtSearchValue = gradioApp().querySelector(`#${tabname}_extra_search textarea`);
+  const txtDescription = gradioApp().getElementById(`${tabname}_description`);
+  txtSearch.classList.add('search');
+  txtDescription.classList.add('description');
+  div.appendChild(txtSearch);
+  div.appendChild(txtDescription);
   let searchTimer = null;
-  search.addEventListener('input', (evt) => {
+  txtSearchValue.addEventListener('input', (evt) => {
     if (searchTimer) clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
-      filterExtraNetworksForTab(tabname, search.value.toLowerCase());
+      filterExtraNetworksForTab(txtSearchValue.value.toLowerCase());
       searchTimer = null;
     }, 150);
   });
 
+  // card hover
   let hoverTimer = null;
+  let previousCard = null;
   gradioApp().getElementById(`${tabname}_extra_tabs`).onmouseover = (e) => {
     const el = e.target.closest('.card'); // bubble-up to card
     if (!el || (el.title === previousCard)) return;
     if (!hoverTimer) {
       hoverTimer = setTimeout(() => {
-        readCardDescription(el.dataset.filename, el.dataset.description);
+        readCardDescription(el.dataset.page, el.dataset.name);
         readCardTags(el, el.dataset.tags);
         previousCard = el.title;
       }, 300);
@@ -204,13 +356,15 @@ function setupExtraNetworksForTab(tabname) {
     };
   };
 
+  // en style
+  if (!en) return;
   const intersectionObserver = new IntersectionObserver((entries) => {
-    if (!en) return;
     for (const el of Array.from(gradioApp().querySelectorAll('.extra-networks-page'))) {
       el.style.height = `${window.opts.extra_networks_height}vh`;
       el.parentElement.style.width = '-webkit-fill-available';
     }
     if (entries[0].intersectionRatio > 0) {
+      refreshENpage();
       if (window.opts.extra_networks_card_cover === 'cover') {
         en.style.transition = '';
         en.style.zIndex = 100;
@@ -247,9 +401,11 @@ function setupExtraNetworksForTab(tabname) {
 function setupExtraNetworks() {
   setupExtraNetworksForTab('txt2img');
   setupExtraNetworksForTab('img2img');
+  setupExtraNetworksForTab('control');
 
   function registerPrompt(tabname, id) {
     const textarea = gradioApp().querySelector(`#${id} > label > textarea`);
+    if (!textarea) return;
     if (!activePromptTextarea[tabname]) activePromptTextarea[tabname] = textarea;
     textarea.addEventListener('focus', () => { activePromptTextarea[tabname] = textarea; });
   }
@@ -258,82 +414,9 @@ function setupExtraNetworks() {
   registerPrompt('txt2img', 'txt2img_neg_prompt');
   registerPrompt('img2img', 'img2img_prompt');
   registerPrompt('img2img', 'img2img_neg_prompt');
+  registerPrompt('control', 'control_prompt');
+  registerPrompt('control', 'control_neg_prompt');
   log('initExtraNetworks');
-}
-
-function tryToRemoveExtraNetworkFromPrompt(textarea, text) {
-  let m = text.match(re_extranet);
-  let replaced = false;
-  let newTextareaText;
-  if (m) {
-    const partToSearch = m[1];
-    newTextareaText = textarea.value.replaceAll(re_extranet_g, (found) => {
-      m = found.match(re_extranet);
-      if (m[1] === partToSearch) {
-        replaced = true;
-        return '';
-      }
-      return found;
-    });
-  } else {
-    newTextareaText = textarea.value.replaceAll(new RegExp(text, 'g'), (found) => {
-      if (found === text) {
-        replaced = true;
-        return '';
-      }
-      return found;
-    });
-  }
-  if (replaced) {
-    textarea.value = newTextareaText;
-    return true;
-  }
-  return false;
-}
-
-function refreshExtraNetworks(tabname) {
-  console.log('refreshExtraNetworks', tabname, gradioApp().querySelector(`#${tabname}_extra_networks textarea`)?.value);
-  gradioApp().querySelector(`#${tabname}_extra_networks textarea`)?.dispatchEvent(new Event('input'));
-}
-
-function cardClicked(textToAdd, allowNegativePrompt) {
-  const tabname = getENActiveTab();
-  const textarea = allowNegativePrompt ? activePromptTextarea[tabname] : gradioApp().querySelector(`#${tabname}_prompt > label > textarea`);
-  if (textarea.value.indexOf(textToAdd) !== -1) textarea.value = textarea.value.replace(textToAdd, '');
-  else textarea.value += textToAdd;
-  updateInput(textarea);
-}
-
-function extraNetworksSearchButton(event) {
-  const tabname = getENActiveTab();
-  const searchTextarea = gradioApp().querySelector(`#${tabname}_extra_tabs > div > div > textarea`);
-  const button = event.target;
-  const text = button.classList.contains('search-all') ? '' : `/${button.textContent.trim()}/`;
-  searchTextarea.value = text;
-  updateInput(searchTextarea);
-}
-
-function getENActivePage() {
-  const tabname = getENActiveTab();
-  const page = gradioApp().querySelector(`#${tabname}_extra_networks > .tabs > .tab-nav > .selected`);
-  return page ? page.innerText : '';
-}
-
-let desiredStyle = '';
-function selectStyle(name) {
-  desiredStyle = name;
-  const tabname = getENActiveTab();
-  const button = gradioApp().querySelector(`#${tabname}_styles_select`);
-  button.click();
-}
-
-function applyStyles(styles) {
-  let newStyles = [];
-  if (styles) newStyles = Array.isArray(styles) ? styles : [styles];
-  const index = newStyles.indexOf(desiredStyle);
-  if (index > -1) newStyles.splice(index, 1);
-  else newStyles.push(desiredStyle);
-  return newStyles.join('|');
 }
 
 onUiLoaded(setupExtraNetworks);

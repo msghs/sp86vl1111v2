@@ -66,38 +66,54 @@ function extract_image_from_gallery(gallery) {
 
 window.args_to_array = Array.from; // Compatibility with e.g. extensions that may expect this to be around
 
+function switchToTab(tab) {
+  const tabs = Array.from(gradioApp().querySelectorAll('#tabs > .tab-nav > button'));
+  const btn = tabs?.find((t) => t.innerText === tab);
+  log('switchToTab', tab);
+  if (btn) btn.click();
+}
+
 function switch_to_txt2img(...args) {
-  gradioApp().querySelector('#tabs').querySelectorAll('button')[0].click();
+  switchToTab('Text');
   return Array.from(arguments);
 }
 
 function switch_to_img2img_tab(no) {
-  gradioApp().querySelector('#tabs').querySelectorAll('button')[1].click();
+  switchToTab('Image');
   gradioApp().getElementById('mode_img2img').querySelectorAll('button')[no].click();
 }
 
 function switch_to_img2img(...args) {
+  switchToTab('Image');
   switch_to_img2img_tab(0);
   return Array.from(arguments);
 }
 
 function switch_to_sketch(...args) {
+  switchToTab('Image');
   switch_to_img2img_tab(1);
   return Array.from(arguments);
 }
 
 function switch_to_inpaint(...args) {
+  switchToTab('Image');
   switch_to_img2img_tab(2);
   return Array.from(arguments);
 }
 
 function switch_to_inpaint_sketch(...args) {
+  switchToTab('Image');
   switch_to_img2img_tab(3);
   return Array.from(arguments);
 }
 
 function switch_to_extras(...args) {
-  gradioApp().querySelector('#tabs').querySelectorAll('button')[2].click();
+  switchToTab('Process');
+  return Array.from(arguments);
+}
+
+function switch_to_control(...args) {
+  switchToTab('Control');
   return Array.from(arguments);
 }
 
@@ -143,7 +159,7 @@ function clearGallery(tabname) {
   footer.style.display = 'flex';
 }
 
-function submit(...args) {
+function submit_txt2img(...args) {
   log('submitTxt');
   clearGallery('txt2img');
   const id = randomId();
@@ -164,11 +180,24 @@ function submit_img2img(...args) {
   return res;
 }
 
+function submit_control(...args) {
+  log('submitControl');
+  clearGallery('control');
+  const id = randomId();
+  requestProgress(id, null, gradioApp().getElementById('control_gallery'));
+  const res = create_submit_args(args);
+  res[0] = id;
+  res[1] = gradioApp().querySelector('#control-tabs > .tab-nav > .selected')?.innerText.toLowerCase() || ''; // selected tab name
+  return res;
+}
+
 function submit_postprocessing(...args) {
   log('SubmitExtras');
   clearGallery('extras');
   return args;
 }
+
+window.submit = submit_txt2img;
 
 function modelmerger(...args) {
   const id = randomId();
@@ -177,12 +206,7 @@ function modelmerger(...args) {
   return res;
 }
 
-function ask_for_style_name(_, prompt_text, negative_prompt_text) {
-  const name = prompt('Style name:'); // eslint-disable-line no-alert
-  return [name, prompt_text, negative_prompt_text];
-}
-
-function confirm_clear_prompt(prompt, negative_prompt) {
+function clearPrompts(prompt, negative_prompt) {
   prompt = '';
   negative_prompt = '';
   return [prompt, negative_prompt];
@@ -214,7 +238,13 @@ function recalculate_prompts_inpaint(...args) {
   return Array.from(arguments);
 }
 
-function register_drag_drop() {
+function recalculate_prompts_control(...args) {
+  recalculatePromptTokens('control_prompt');
+  recalculatePromptTokens('control_neg_prompt');
+  return Array.from(arguments);
+}
+
+function registerDragDrop() {
   const qs = gradioApp().getElementById('quicksettings');
   if (!qs) return;
   qs.addEventListener('dragover', (evt) => {
@@ -282,6 +312,8 @@ onAfterUiUpdate(async () => {
   registerTextarea('txt2img_neg_prompt', 'txt2img_negative_token_counter', 'txt2img_negative_token_button');
   registerTextarea('img2img_prompt', 'img2img_token_counter', 'img2img_token_button');
   registerTextarea('img2img_neg_prompt', 'img2img_negative_token_counter', 'img2img_negative_token_button');
+  registerTextarea('control_prompt', 'control_token_counter', 'control_token_button');
+  registerTextarea('control_neg_prompt', 'control_negative_token_counter', 'control_negative_token_button');
 });
 
 function update_txt2img_tokens(...args) {
@@ -300,7 +332,7 @@ function getTranslation(...args) {
   return null;
 }
 
-function monitor_server_status() {
+function monitorServerStatus() {
   document.open();
   document.write(`
     <html>
@@ -308,12 +340,12 @@ function monitor_server_status() {
       <body style="background: #222222; font-size: 1rem; font-family:monospace; margin-top:20%; color:lightgray; text-align:center">
         <h1>Waiting for server...</h1>
         <script>
-          function monitor_server_status() {
+          function monitorServerStatus() {
             fetch('/sdapi/v1/progress')
-              .then((res) => { !res?.ok ? setTimeout(monitor_server_status, 1000) : location.reload(); })
-              .catch((e) => setTimeout(monitor_server_status, 1000))
+              .then((res) => { !res?.ok ? setTimeout(monitorServerStatus, 1000) : location.reload(); })
+              .catch((e) => setTimeout(monitorServerStatus, 1000))
           }
-          window.onload = () => monitor_server_status();
+          window.onload = () => monitorServerStatus();
         </script>
       </body>
     </html>
@@ -321,12 +353,12 @@ function monitor_server_status() {
   document.close();
 }
 
-function restart_reload() {
+function restartReload() {
   document.body.style = 'background: #222222; font-size: 1rem; font-family:monospace; margin-top:20%; color:lightgray; text-align:center';
   document.body.innerHTML = '<h1>Server shutdown in progress...</h1>';
   fetch('/sdapi/v1/progress')
-    .then((res) => setTimeout(restart_reload, 1000))
-    .catch((e) => setTimeout(monitor_server_status, 500));
+    .then((res) => setTimeout(restartReload, 1000))
+    .catch((e) => setTimeout(monitorServerStatus, 500));
   return [];
 }
 
@@ -339,7 +371,24 @@ function updateInput(target) {
 let desiredCheckpointName = null;
 function selectCheckpoint(name) {
   desiredCheckpointName = name;
-  gradioApp().getElementById('change_checkpoint').click();
+  const tabname = getENActiveTab();
+  const btnModel = gradioApp().getElementById(`${tabname}_extra_model`);
+  const isRefiner = btnModel && btnModel.classList.contains('toolbutton-selected');
+  if (isRefiner) gradioApp().getElementById('change_refiner').click();
+  else gradioApp().getElementById('change_checkpoint').click();
+  log(`Change ${isRefiner ? 'refiner' : 'model'}: ${desiredCheckpointName}`);
+}
+
+let desiredVAEName = null;
+function selectVAE(name) {
+  desiredVAEName = name;
+  gradioApp().getElementById('change_vae').click();
+  log(`Change VAE: ${desiredVAEName}`);
+}
+
+function selectReference(name) {
+  desiredCheckpointName = name;
+  gradioApp().getElementById('change_reference').click();
 }
 
 function currentImg2imgSourceResolution(_a, _b, scaleBy) {
@@ -352,13 +401,28 @@ function updateImg2imgResizeToTextAfterChangingImage() {
   return [];
 }
 
-function create_theme_element() {
+function createThemeElement() {
   const el = document.createElement('img');
   el.id = 'theme-preview';
   el.className = 'theme-preview';
   el.onclick = () => { el.style.display = 'none'; };
   document.body.appendChild(el);
   return el;
+}
+
+function toggleCompact(val) {
+  // log('toggleCompact', val);
+  if (val) {
+    gradioApp().style.setProperty('--layout-gap', 'var(--spacing-md)');
+    gradioApp().querySelectorAll('input[type=range]').forEach((el) => el.classList.add('hidden'));
+    gradioApp().querySelectorAll('div .form').forEach((el) => el.classList.add('form-compact'));
+    gradioApp().querySelectorAll('.small-accordion .label-wrap').forEach((el) => el.classList.add('accordion-compact'));
+  } else {
+    gradioApp().style.setProperty('--layout-gap', 'var(--spacing-xxl)');
+    gradioApp().querySelectorAll('input[type=range]').forEach((el) => el.classList.remove('hidden'));
+    gradioApp().querySelectorAll('div .form').forEach((el) => el.classList.remove('form-compact'));
+    gradioApp().querySelectorAll('.small-accordion .label-wrap').forEach((el) => el.classList.remove('accordion-compact'));
+  }
 }
 
 function previewTheme() {
@@ -369,7 +433,7 @@ function previewTheme() {
       if (theme) {
         window.open(theme.subdomain, '_blank');
       } else {
-        const el = document.getElementById('theme-preview') || create_theme_element();
+        const el = document.getElementById('theme-preview') || createThemeElement();
         el.style.display = el.style.display === 'block' ? 'none' : 'block';
         name = name.replace('/', '-');
         el.src = `/file=html/${name}.jpg`;

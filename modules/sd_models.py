@@ -3,6 +3,7 @@ import io
 import sys
 import json
 import time
+import copy
 import logging
 import threading
 import contextlib
@@ -19,11 +20,10 @@ import tomesd
 from transformers import logging as transformers_logging
 import ldm.modules.midas as midas
 from ldm.util import instantiate_from_config
-from modules import paths, shared, modelloader, devices, script_callbacks, sd_vae, sd_disable_initialization, errors, hashes, sd_models_config
-from modules.sd_hijack_inpainting import do_inpainting_hijack
+from modules import paths, shared, shared_items, shared_state, modelloader, devices, script_callbacks, sd_vae, errors, hashes, sd_models_config, sd_models_compile, sd_hijack_inpainting
 from modules.timer import Timer
 from modules.memstats import memory_stats
-from modules.paths_internal import models_path
+from modules.paths import models_path, script_path
 
 try:
     import diffusers
@@ -42,89 +42,80 @@ sd_metadata = None
 sd_metadata_pending = 0
 sd_metadata_timer = 0
 
+
 class CheckpointInfo:
     def __init__(self, filename):
-        name = ''
         self.name = None
         self.hash = None
         self.filename = filename
         self.type = ''
-        abspath = os.path.abspath(filename)
+        relname = filename
+        app_path = os.path.abspath(script_path)
 
-        if os.path.isfile(abspath): # ckpt or safetensor
-            if shared.opts.ckpt_dir is not None and abspath.startswith(shared.opts.ckpt_dir):
-                name = abspath.replace(shared.opts.ckpt_dir, '')
-            elif abspath.startswith(model_path):
-                name = abspath.replace(model_path, '')
-            else:
-                name = os.path.basename(filename)
-            if name.startswith("\\") or name.startswith("/"):
-                name = name[1:]
-            self.name = name
-            self.sha256 = hashes.sha256_from_cache(self.filename, f"checkpoint/{name}")
-            self.hash = self.sha256[0:8] if self.sha256 is not None else None
-            self.path = abspath
-            self.type = abspath.split('.')[-1].lower()
-            self.name_for_extra = os.path.splitext(os.path.basename(filename))[0]
-            self.model_name = os.path.splitext(name.replace("/", "_").replace("\\", "_"))[0]
+        def rel(fn, path):
+            try:
+                return os.path.relpath(fn, path)
+            except Exception:
+                return fn
+
+        if relname.startswith('..'):
+            relname = os.path.abspath(relname)
+        if relname.startswith(shared.opts.ckpt_dir):
+            relname = rel(filename, shared.opts.ckpt_dir)
+        elif relname.startswith(shared.opts.diffusers_dir):
+            relname = rel(filename, shared.opts.diffusers_dir)
+        elif relname.startswith(model_path):
+            relname = rel(filename, model_path)
+        elif relname.startswith(script_path):
+            relname = rel(filename, script_path)
+        elif relname.startswith(app_path):
+            relname = rel(filename, app_path)
+        else:
+            relname = os.path.abspath(relname)
+        relname, ext = os.path.splitext(relname)
+        ext = ext.lower()[1:]
+
+        if os.path.isfile(filename): # ckpt or safetensor
+            self.name = relname
+            self.filename = filename
+            self.sha256 = hashes.sha256_from_cache(self.filename, f"checkpoint/{relname}")
+            self.type = ext
+            # self.model_name = os.path.splitext(name.replace("/", "_").replace("\\", "_"))[0]
         else: # maybe a diffuser
-            repo = [r for r in modelloader.diffuser_repos if filename == r['filename']]
+            repo = [r for r in modelloader.diffuser_repos if filename == r['name']]
             if len(repo) == 0:
-                if filename.lower() != 'none':
-                    shared.log.error(f'Cannot find diffuser model: {filename}')
-                else:
-                    shared.log.info(f'Skipping model load: {filename}')
-                return
-            self.name = repo[0]['name']
-            self.hash = repo[0]['hash'][:8]
-            self.sha256 = repo[0]['hash']
-            self.path = repo[0]['path']
-            self.type = 'diffusers'
-            self.name_for_extra = repo[0]['name']
-            self.model_name = repo[0]['name']
-            if os.path.isfile(repo[0]['model_info']):
-                file_path = repo[0]['model_info']
-                self.model_info = shared.readfile(file_path, silent=True)
+                self.name = relname
+                self.filename = filename
+                self.sha256 = None
+                self.type = 'unknown'
+            else:
+                self.name = os.path.join(os.path.basename(shared.opts.diffusers_dir), repo[0]['name'])
+                self.filename = repo[0]['path']
+                self.sha256 = repo[0]['hash']
+                self.type = 'diffusers'
 
         self.shorthash = self.sha256[0:10] if self.sha256 else None
         self.title = self.name if self.shorthash is None else f'{self.name} [{self.shorthash}]'
-        self.ids = [self.hash, self.model_name, self.title, self.name, f'{self.name} [{self.hash}]'] + ([self.shorthash, self.sha256, f'{self.name} [{self.shorthash}]'] if self.shorthash else [])
-        self.metadata = {}
-        _, ext = os.path.splitext(self.filename)
-        if ext.lower() == ".safetensors":
-            try:
-                self.metadata = read_metadata_from_safetensors(filename)
-            except Exception as e:
-                errors.display(e, f"reading checkpoint metadata: {filename}")
+        self.path = self.filename
+        self.model_name = os.path.basename(self.name)
+        self.metadata = read_metadata_from_safetensors(filename)
+        # shared.log.debug(f'Checkpoint: type={self.type} name={self.name} filename={self.filename} hash={self.shorthash} title={self.title}')
 
     def register(self):
         checkpoints_list[self.title] = self
-        for i in self.ids:
-            checkpoint_aliases[i] = self
+        for i in [self.name, self.filename, self.shorthash, self.title]:
+            if i is not None:
+                checkpoint_aliases[i] = self
 
     def calculate_shorthash(self):
         self.sha256 = hashes.sha256(self.filename, f"checkpoint/{self.name}")
         if self.sha256 is None:
-            return
+            return None
         self.shorthash = self.sha256[0:10]
-        if self.shorthash not in self.ids:
-            self.ids += [self.shorthash, self.sha256, f'{self.name} [{self.shorthash}]']
         checkpoints_list.pop(self.title)
         self.title = f'{self.name} [{self.shorthash}]'
         self.register()
         return self.shorthash
-
-
-#Used by OpenVINO, can be used with TensorRT or Olive
-class CompiledModelState:
-    def __init__(self):
-        self.first_pass = True
-        self.height = 512
-        self.width = 512
-        self.batch_size = 1
-        self.partition_id = 0
-        self.cn_model = []
-        self.lora_model = []
 
 
 class NoWatermark:
@@ -158,7 +149,7 @@ def list_models():
         ext_filter = [".ckpt", ".safetensors"]
     model_list = modelloader.load_models(model_path=model_path, model_url=None, command_path=shared.opts.ckpt_dir, ext_filter=ext_filter, download_name=None, ext_blacklist=[".vae.ckpt", ".vae.safetensors"])
     if shared.backend == shared.Backend.DIFFUSERS:
-        model_list += modelloader.load_diffusers_models(model_path=os.path.join(models_path, 'Diffusers'), command_path=shared.opts.diffusers_dir)
+        model_list += modelloader.load_diffusers_models(model_path=os.path.join(models_path, 'Diffusers'), command_path=shared.opts.diffusers_dir, clear=True)
     for filename in sorted(model_list, key=str.lower):
         checkpoint_info = CheckpointInfo(filename)
         if checkpoint_info.name is not None:
@@ -174,9 +165,10 @@ def list_models():
                 shared.opts.data['sd_model_checkpoint'] = checkpoint_info.title
     elif shared.cmd_opts.ckpt != shared.default_sd_model_file and shared.cmd_opts.ckpt is not None:
         shared.log.warning(f"Checkpoint not found: {shared.cmd_opts.ckpt}")
-    shared.log.info(f'Available models: {shared.opts.ckpt_dir} items={len(checkpoints_list)} time={time.time()-t0:.2f}s')
+    shared.log.info(f'Available models: path="{shared.opts.ckpt_dir}" items={len(checkpoints_list)} time={time.time()-t0:.2f}')
 
     checkpoints_list = dict(sorted(checkpoints_list.items(), key=lambda cp: cp[1].filename))
+    """
     if len(checkpoints_list) == 0:
         if not shared.cmd_opts.no_download:
             key = input('Download the default model? (y/N) ')
@@ -194,18 +186,18 @@ def list_models():
                     checkpoint_info = CheckpointInfo(filename)
                     if checkpoint_info.name is not None:
                         checkpoint_info.register()
-
+    """
 
 def update_model_hashes():
     txt = []
     lst = [ckpt for ckpt in checkpoints_list.values() if ckpt.hash is None]
-    shared.log.info(f'Models list: short hash missing for {len(lst)} out of {len(checkpoints_list)} models')
+    # shared.log.info(f'Models list: short hash missing for {len(lst)} out of {len(checkpoints_list)} models')
     for ckpt in lst:
         ckpt.hash = model_hash(ckpt.filename)
-        txt.append(f'Calculated short hash: <b>{ckpt.title}</b> {ckpt.hash}')
-    txt.append(f'Updated short hashes for <b>{len(lst)}</b> out of <b>{len(checkpoints_list)}</b> models')
+        # txt.append(f'Calculated short hash: <b>{ckpt.title}</b> {ckpt.hash}')
+    # txt.append(f'Updated short hashes for <b>{len(lst)}</b> out of <b>{len(checkpoints_list)}</b> models')
     lst = [ckpt for ckpt in checkpoints_list.values() if ckpt.sha256 is None or ckpt.shorthash is None]
-    shared.log.info(f'Models list: full hash missing for {len(lst)} out of {len(checkpoints_list)} models')
+    shared.log.info(f'Models list: hash missing={len(lst)} total={len(checkpoints_list)}')
     for ckpt in lst:
         ckpt.sha256 = hashes.sha256(ckpt.filename, f"checkpoint/{ckpt.name}")
         ckpt.shorthash = ckpt.sha256[0:10] if ckpt.sha256 is not None else None
@@ -261,11 +253,12 @@ def select_checkpoint(op='model'):
         return None
     checkpoint_info = get_closet_checkpoint_match(model_checkpoint)
     if checkpoint_info is not None:
-        shared.log.debug(f'Select checkpoint: {op}="{checkpoint_info.title if checkpoint_info is not None else None}"')
+        shared.log.info(f'Select: {op}="{checkpoint_info.title if checkpoint_info is not None else None}"')
         return checkpoint_info
     if len(checkpoints_list) == 0 and not shared.cmd_opts.no_download:
-        shared.log.error("Cannot run without a checkpoint")
-        shared.log.error("Use --ckpt <path-to-checkpoint> to force using existing checkpoint")
+        shared.log.warning("Cannot generate without a checkpoint")
+        shared.log.info("Set system paths to use existing folders in a different location")
+        shared.log.info("Or use --ckpt <path-to-checkpoint> to force using existing checkpoint")
         return None
     checkpoint_info = next(iter(checkpoints_list.values()))
     if model_checkpoint is not None:
@@ -275,7 +268,7 @@ def select_checkpoint(op='model'):
             shared.log.info("Selecting first available checkpoint")
         # shared.log.warning(f"Loading fallback checkpoint: {checkpoint_info.title}")
         shared.opts.data['sd_model_checkpoint'] = checkpoint_info.title
-    shared.log.debug(f'Select checkpoint: {op}="{checkpoint_info.title if checkpoint_info is not None else None}"')
+    shared.log.info(f'Select: {op}="{checkpoint_info.title if checkpoint_info is not None else None}"')
     return checkpoint_info
 
 
@@ -309,10 +302,10 @@ def get_state_dict_from_checkpoint(pl_sd):
 def write_metadata():
     global sd_metadata_pending # pylint: disable=global-statement
     if sd_metadata_pending == 0:
-        shared.log.debug(f"Model metadata: {sd_metadata_file} no changes")
+        shared.log.debug(f'Model metadata: file="{sd_metadata_file}" no changes')
         return
     shared.writefile(sd_metadata, sd_metadata_file)
-    shared.log.info(f"Model metadata saved: {sd_metadata_file} items={sd_metadata_pending} time={sd_metadata_timer:.2f}s")
+    shared.log.info(f'Model metadata saved: file="{sd_metadata_file}" items={sd_metadata_pending} time={sd_metadata_timer:.2f}')
     sd_metadata_pending = 0
 
 
@@ -320,14 +313,13 @@ def scrub_dict(dict_obj, keys):
     for key in list(dict_obj.keys()):
         if not isinstance(dict_obj, dict):
             continue
-        elif key in keys:
+        if key in keys:
             dict_obj.pop(key, None)
         elif isinstance(dict_obj[key], dict):
             scrub_dict(dict_obj[key], keys)
         elif isinstance(dict_obj[key], list):
             for item in dict_obj[key]:
                 scrub_dict(item, keys)
-    return
 
 
 def read_metadata_from_safetensors(filename):
@@ -336,13 +328,15 @@ def read_metadata_from_safetensors(filename):
         if not os.path.isfile(sd_metadata_file):
             sd_metadata = {}
         else:
-            sd_metadata = shared.readfile(sd_metadata_file)
+            sd_metadata = shared.readfile(sd_metadata_file, lock=True)
     res = sd_metadata.get(filename, None)
     if res is not None:
         return res
-    res = {}
+    if not filename.endswith(".safetensors"):
+        return {}
     if shared.cmd_opts.no_metadata:
         return {}
+    res = {}
     try:
         t0 = time.time()
         with open(filename, mode="rb") as file:
@@ -389,11 +383,12 @@ def read_metadata_from_safetensors(filename):
 
 
 def read_state_dict(checkpoint_file, map_location=None): # pylint: disable=unused-argument
-    if shared.backend == shared.Backend.DIFFUSERS:
+    if not os.path.isfile(checkpoint_file):
+        shared.log.error(f"Model is not a file: {checkpoint_file}")
         return None
     try:
         pl_sd = None
-        with progress.open(checkpoint_file, 'rb', description=f'[cyan]Loading weights: [yellow]{checkpoint_file}', auto_refresh=True, console=shared.console) as f:
+        with progress.open(checkpoint_file, 'rb', description=f'[cyan]Loading model: [yellow]{checkpoint_file}', auto_refresh=True, console=shared.console) as f:
             _, extension = os.path.splitext(checkpoint_file)
             if extension.lower() == ".ckpt" and shared.opts.sd_disable_ckpt:
                 shared.log.warning(f"Checkpoint loading disabled: {checkpoint_file}")
@@ -417,12 +412,14 @@ def read_state_dict(checkpoint_file, map_location=None): # pylint: disable=unuse
             sd = get_state_dict_from_checkpoint(pl_sd)
         del pl_sd
     except Exception as e:
-        errors.display(e, f'loading model: {checkpoint_file}')
+        errors.display(e, f'Load model: {checkpoint_file}')
         sd = None
     return sd
 
 
 def get_checkpoint_state_dict(checkpoint_info: CheckpointInfo, timer):
+    if not os.path.isfile(checkpoint_info.filename):
+        return None
     if checkpoint_info in checkpoints_loaded:
         shared.log.info("Model weights loading: from cache")
         return checkpoints_loaded[checkpoint_info]
@@ -477,8 +474,11 @@ def load_model_weights(model: torch.nn.Module, checkpoint_info: CheckpointInfo, 
     model.sd_model_hash = checkpoint_info.calculate_shorthash()
     model.sd_model_checkpoint = checkpoint_info.filename
     model.sd_checkpoint_info = checkpoint_info
+    model.is_sdxl = False # a1111 compatibility item
+    model.is_sd2 = hasattr(model.cond_stage_model, 'model') # a1111 compatibility item
+    model.is_sd1 = not hasattr(model.cond_stage_model, 'model') # a1111 compatibility item
+    model.logvar = model.logvar.to(devices.device) if hasattr(model, 'logvar') else None # fix for training
     shared.opts.data["sd_checkpoint_hash"] = checkpoint_info.sha256
-    model.logvar = model.logvar.to(devices.device)  # fix for training
     sd_vae.delete_base_vae()
     sd_vae.clear_loaded_vae()
     vae_file, vae_source = sd_vae.resolve_vae(checkpoint_info.filename)
@@ -549,15 +549,10 @@ class ModelData:
         self.lock = threading.Lock()
 
     def get_sd_model(self):
-        if self.sd_model is None and shared.opts.sd_model_checkpoint != 'None':
+        if self.sd_model is None and shared.opts.sd_model_checkpoint != 'None' and not self.lock.locked():
             with self.lock:
                 try:
-                    if shared.backend == shared.Backend.ORIGINAL:
-                        reload_model_weights(op='model')
-                    elif shared.backend == shared.Backend.DIFFUSERS:
-                        load_diffuser(op='model')
-                    else:
-                        shared.log.error(f"Unknown Execution backend: {shared.backend}")
+                    self.sd_model = reload_model_weights(op='model')
                     self.initial = False
                 except Exception as e:
                     shared.log.error("Failed to load stable diffusion model")
@@ -569,15 +564,10 @@ class ModelData:
         self.sd_model = v
 
     def get_sd_refiner(self):
-        if self.sd_refiner is None and shared.opts.sd_model_refiner != 'None':
+        if self.sd_refiner is None and shared.opts.sd_model_refiner != 'None' and not self.lock.locked():
             with self.lock:
                 try:
-                    if shared.backend == shared.Backend.ORIGINAL:
-                        reload_model_weights(op='refiner')
-                    elif shared.backend == shared.Backend.DIFFUSERS:
-                        load_diffuser(op='refiner')
-                    else:
-                        shared.log.error(f"Unknown Execution backend: {shared.backend}")
+                    self.sd_refiner = reload_model_weights(op='refiner')
                     self.initial = False
                 except Exception as e:
                     shared.log.error("Failed to load stable diffusion model")
@@ -593,6 +583,7 @@ model_data = ModelData()
 
 def change_backend():
     shared.log.info(f'Backend changed: {shared.backend}')
+    shared.log.warning('Full server restart required to apply all changes')
     if shared.backend == shared.Backend.ORIGINAL:
         change_from = shared.Backend.DIFFUSERS
     else:
@@ -606,110 +597,192 @@ def change_backend():
     refresh_vae_list()
 
 
-def detect_pipeline(f: str, op: str = 'model'):
+def detect_pipeline(f: str, op: str = 'model', warning=True):
     if not f.endswith('.safetensors'):
         return None, None
     guess = shared.opts.diffusers_pipeline
+    warn = shared.log.warning if warning else lambda *args, **kwargs: None
     if guess == 'Autodetect':
         try:
-            size = round(os.path.getsize(f) / 1024 / 1024 / 1024, 2)
-            if size < 1:
-                shared.log.warning(f'Model size smaller than expected: {f} size={size} GB')
-            elif size < 5.5: # maximum size of sd1.5 fp32 unpruned is 5.3GB
-                guess = 'Stable Diffusion'
-            elif size < 6: # sdxl refiner is 5.7gb
+            # guess by size
+            size = round(os.path.getsize(f) / 1024 / 1024)
+            if size < 128:
+                warn(f'Model size smaller than expected: {f} size={size} MB')
+            elif (size >= 316 and size <= 324) or (size >= 156 and size <= 164): # 320 or 160
+                warn(f'Model detected as VAE model, but attempting to load as model: {op}={f} size={size} MB')
+                guess = 'VAE'
+            elif size >= 5351 and size <= 5359: # 5353
+                guess = 'Stable Diffusion' # SD v2
+            elif size >= 5791 and size <= 5799: # 5795
                 if shared.backend == shared.Backend.ORIGINAL:
-                    shared.log.warning(f'Model detected as SD-XL refiner model, but attempting to load using backend=original: {f} size={size} GB')
+                    warn(f'Model detected as SD-XL refiner model, but attempting to load using backend=original: {op}={f} size={size} MB')
                 if op == 'model':
-                    shared.log.warning(f'Model detected as SD-XL refiner model, but attempting to load a base model: {f} size={size} GB')
+                    warn(f'Model detected as SD-XL refiner model, but attempting to load a base model: {op}={f} size={size} MB')
                 guess = 'Stable Diffusion XL'
-            elif size < 7:
+            elif (size >= 6611 and size <= 6619) or (size >= 6771 and size <= 6779): # 6617, HassakuXL is 6776
                 if shared.backend == shared.Backend.ORIGINAL:
-                    shared.log.warning(f'Model detected as SD-XL base model, but attempting to load using backend=original: {f} size={size} GB')
+                    warn(f'Model detected as SD-XL base model, but attempting to load using backend=original: {op}={f} size={size} MB')
+                guess = 'Stable Diffusion XL'
+            elif size >= 3361 and size <= 3369: # 3368
+                if shared.backend == shared.Backend.ORIGINAL:
+                    warn(f'Model detected as SD upscale model, but attempting to load using backend=original: {op}={f} size={size} MB')
+                guess = 'Stable Diffusion Upscale'
+            elif size >= 4891 and size <= 4899: # 4897
+                if shared.backend == shared.Backend.ORIGINAL:
+                    warn(f'Model detected as SD XL inpaint model, but attempting to load using backend=original: {op}={f} size={size} MB')
+                guess = 'Stable Diffusion XL Inpaint'
+            elif size >= 9791 and size <= 9799: # 9794
+                if shared.backend == shared.Backend.ORIGINAL:
+                    warn(f'Model detected as SD XL instruct pix2pix model, but attempting to load using backend=original: {op}={f} size={size} MB')
+                guess = 'Stable Diffusion XL Instruct'
+            elif size > 3138 and size < 3142: #3140
+                if shared.backend == shared.Backend.ORIGINAL:
+                    warn(f'Model detected as Segmind Vega model, but attempting to load using backend=original: {op}={f} size={size} MB')
                 guess = 'Stable Diffusion XL'
             else:
-                guess = 'Unknown'
-                shared.log.error(f'Model autodetect failed, set diffuser pipeline manually: {f}')
-                return None, None
-            shared.log.debug(f'Model autodetect {op}: {f} pipeline={guess} size={size} GB')
+                guess = 'Stable Diffusion'
+            # guess by name
+            """
+            if 'LCM_' in f.upper() or 'LCM-' in f.upper() or '_LCM' in f.upper() or '-LCM' in f.upper():
+                if shared.backend == shared.Backend.ORIGINAL:
+                    warn(f'Model detected as LCM model, but attempting to load using backend=original: {op}={f} size={size} MB')
+                guess = 'Latent Consistency Model'
+            """
+            if 'PixArt' in f:
+                if shared.backend == shared.Backend.ORIGINAL:
+                    warn(f'Model detected as PixArt Alpha model, but attempting to load using backend=original: {op}={f} size={size} MB')
+                guess = 'PixArt Alpha'
+            # switch for specific variant
+            if guess == 'Stable Diffusion' and 'inpaint' in f.lower():
+                guess = 'Stable Diffusion Inpaint'
+            elif guess == 'Stable Diffusion' and 'instruct' in f.lower():
+                guess = 'Stable Diffusion Instruct'
+            if guess == 'Stable Diffusion XL' and 'inpaint' in f.lower():
+                guess = 'Stable Diffusion XL Inpaint'
+            elif guess == 'Stable Diffusion XL' and 'instruct' in f.lower():
+                guess = 'Stable Diffusion XL Instruct'
+            # get actual pipeline
+            pipeline = shared_items.get_pipelines().get(guess, None)
+            shared.log.info(f'Autodetect: {op}="{guess}" class={pipeline.__name__} file="{f}" size={size}MB')
         except Exception as e:
             shared.log.error(f'Error detecting diffusers pipeline: model={f} {e}')
             return None, None
-    if guess == shared.pipelines[1]:
-        pipeline = diffusers.StableDiffusionPipeline
-    elif guess == shared.pipelines[2]:
-        pipeline = diffusers.StableDiffusionXLPipeline
-    elif guess == shared.pipelines[3]:
-        pipeline = diffusers.KandinskyPipeline
-    elif guess == shared.pipelines[4]:
-        pipeline = diffusers.KandinskyV22Pipeline
-    elif guess == shared.pipelines[5]:
-        pipeline = diffusers.IFPipeline
-    elif guess == shared.pipelines[6]:
-        pipeline = diffusers.ShapEPipeline
-    elif guess == shared.pipelines[7]:
-        pipeline = diffusers.StableDiffusionImg2ImgPipeline
-    elif guess == shared.pipelines[8]:
-        pipeline = diffusers.StableDiffusionXLImg2ImgPipeline
-    elif guess == shared.pipelines[9]:
-        pipeline = diffusers.KandinskyImg2ImgPipeline
-    elif guess == shared.pipelines[10]:
-        pipeline = diffusers.KandinskyV22Img2ImgPipeline
-    elif guess == shared.pipelines[11]:
-        pipeline = diffusers.IFImg2ImgPipeline
-    elif guess == shared.pipelines[12]:
-        pipeline = diffusers.ShapEImg2ImgPipeline
     else:
-        shared.log.error(f'Diffusers unknown pipeline: {guess}')
-        pipeline = None, None
+        try:
+            size = round(os.path.getsize(f) / 1024 / 1024)
+            pipeline = shared_items.get_pipelines().get(guess, None)
+            shared.log.info(f'Diffusers: {op}="{guess}" class={pipeline.__name__} file="{f}" size={size}MB')
+        except Exception as e:
+            shared.log.error(f'Error loading diffusers pipeline: model={f} {e}')
+
+    if pipeline is None:
+        shared.log.warning(f'Autodetect: pipeline not recognized: {guess}: {op}={f} size={size}')
+        pipeline = diffusers.StableDiffusionPipeline
     return pipeline, guess
 
-def compile_diffusers(sd_model):
-    try:
-        if shared.opts.ipex_optimize:
-            import intel_extension_for_pytorch as ipex # pylint: disable=import-error, unused-import
-            sd_model.unet.training = False
-            sd_model.unet = ipex.optimize(sd_model.unet, dtype=devices.dtype_unet, inplace=True, weights_prepack=False) # pylint: disable=attribute-defined-outside-init
-            if hasattr(sd_model, 'vae'):
-                sd_model.vae.training = False
-                sd_model.vae = ipex.optimize(sd_model.vae, dtype=devices.dtype_vae, inplace=True, weights_prepack=False) # pylint: disable=attribute-defined-outside-init
-            if hasattr(sd_model, 'movq'):
-                sd_model.movq.training = False
-                sd_model.movq = ipex.optimize(sd_model.movq, dtype=devices.dtype_vae, inplace=True, weights_prepack=False) # pylint: disable=attribute-defined-outside-init
-            shared.log.info("Applied IPEX Optimize.")
-    except Exception as err:
-        shared.log.warning(f"IPEX Optimize not supported: {err}")
 
-    try:
-        if shared.opts.cuda_compile and shared.opts.cuda_compile_backend != 'none':
-            shared.log.info(f"Compiling pipeline={sd_model.__class__.__name__} shape={8 * sd_model.unet.config.sample_size} mode={shared.opts.cuda_compile_backend}")
-            import torch._dynamo # pylint: disable=unused-import,redefined-outer-name
-            if shared.opts.cuda_compile_backend == "openvino_fx":
-                torch._dynamo.reset() # pylint: disable=protected-access
-                from modules.intel.openvino import openvino_fx, openvino_clear_caches # pylint: disable=unused-import
-                openvino_clear_caches()
-                torch._dynamo.eval_frame.check_if_dynamo_supported = lambda: True # pylint: disable=protected-access
-                if shared.compiled_model_state is None:
-                    shared.compiled_model_state = CompiledModelState()
-                shared.compiled_model_state.first_pass = True if not shared.opts.cuda_compile_precompile else False
-            log_level = logging.WARNING if shared.opts.cuda_compile_verbose else logging.CRITICAL # pylint: disable=protected-access
-            if hasattr(torch, '_logging'):
-                torch._logging.set_logs(dynamo=log_level, aot=log_level, inductor=log_level) # pylint: disable=protected-access
-            torch._dynamo.config.verbose = shared.opts.cuda_compile_verbose # pylint: disable=protected-access
-            torch._dynamo.config.suppress_errors = shared.opts.cuda_compile_errors # pylint: disable=protected-access
-            sd_model.unet = torch.compile(sd_model.unet, mode=shared.opts.cuda_compile_mode, backend=shared.opts.cuda_compile_backend, fullgraph=shared.opts.cuda_compile_fullgraph) # pylint: disable=attribute-defined-outside-init
-            if hasattr(sd_model, 'vae'):
-                sd_model.vae.decode = torch.compile(sd_model.vae.decode, mode=shared.opts.cuda_compile_mode, backend=shared.opts.cuda_compile_backend, fullgraph=shared.opts.cuda_compile_fullgraph) # pylint: disable=attribute-defined-outside-init
-            if hasattr(sd_model, 'movq'):
-                sd_model.movq.decode = torch.compile(sd_model.movq.decode, mode=shared.opts.cuda_compile_mode, backend=shared.opts.cuda_compile_backend, fullgraph=shared.opts.cuda_compile_fullgraph) # pylint: disable=attribute-defined-outside-init
-            if shared.opts.cuda_compile_precompile:
-                sd_model("dummy prompt")
-            shared.log.info("Complilation done.")
-    except Exception as err:
-        shared.log.warning(f"Model compile not supported: {err}")
+def copy_diffuser_options(new_pipe, orig_pipe):
+    new_pipe.sd_checkpoint_info = orig_pipe.sd_checkpoint_info
+    new_pipe.sd_model_checkpoint = orig_pipe.sd_model_checkpoint
+    new_pipe.embedding_db = getattr(orig_pipe, 'embedding_db', None)
+    new_pipe.sd_model_hash = getattr(orig_pipe, 'sd_model_hash', None)
+    new_pipe.has_accelerate = getattr(orig_pipe, 'has_accelerate', False)
+    new_pipe.is_sdxl = getattr(orig_pipe, 'is_sdxl', False) # a1111 compatibility item
+    new_pipe.is_sd2 = getattr(orig_pipe, 'is_sd2', False)
+    new_pipe.is_sd1 = getattr(orig_pipe, 'is_sd1', True)
+
+
+
+def set_diffuser_options(sd_model, vae = None, op: str = 'model'):
+    if sd_model is None:
+        shared.log.warning(f'{op} is not loaded')
+        return
+    if (shared.opts.diffusers_model_cpu_offload or shared.cmd_opts.medvram) and (shared.opts.diffusers_seq_cpu_offload or shared.cmd_opts.lowvram):
+        shared.log.warning(f'Setting {op}: Model CPU offload and Sequential CPU offload are not compatible')
+        shared.log.debug(f'Setting {op}: disabling model CPU offload')
+        shared.opts.diffusers_model_cpu_offload=False
+        shared.cmd_opts.medvram=False
+
+    if hasattr(sd_model, "watermark"):
+        sd_model.watermark = NoWatermark()
+    sd_model.has_accelerate = False
+    if hasattr(sd_model, "vae"):
+        if vae is not None:
+            sd_model.vae = vae
+        if shared.opts.diffusers_vae_upcast != 'default':
+            if shared.opts.diffusers_vae_upcast == 'true':
+                sd_model.vae.config.force_upcast = True
+            else:
+                sd_model.vae.config.force_upcast = False
+            if shared.opts.no_half_vae:
+                devices.dtype_vae = torch.float32
+                sd_model.vae.to(devices.dtype_vae)
+        shared.log.debug(f'Setting {op} VAE: name={sd_vae.loaded_vae_file} upcast={sd_model.vae.config.get("force_upcast", None)}')
+    if hasattr(sd_model, "enable_model_cpu_offload"):
+        if (shared.cmd_opts.medvram and devices.backend != "directml") or shared.opts.diffusers_model_cpu_offload:
+            shared.log.debug(f'Setting {op}: enable model CPU offload')
+            if shared.opts.diffusers_move_base or shared.opts.diffusers_move_unet or shared.opts.diffusers_move_refiner:
+                shared.opts.diffusers_move_base = False
+                shared.opts.diffusers_move_unet = False
+                shared.opts.diffusers_move_refiner = False
+                shared.log.warning(f'Disabling {op} "Move model to CPU" since "Model CPU offload" is enabled')
+            sd_model.enable_model_cpu_offload()
+            sd_model.has_accelerate = True
+    if hasattr(sd_model, "enable_sequential_cpu_offload"):
+        if shared.cmd_opts.lowvram or shared.opts.diffusers_seq_cpu_offload:
+            shared.log.debug(f'Setting {op}: enable sequential CPU offload')
+            if shared.opts.diffusers_move_base or shared.opts.diffusers_move_unet or shared.opts.diffusers_move_refiner:
+                shared.opts.diffusers_move_base = False
+                shared.opts.diffusers_move_unet = False
+                shared.opts.diffusers_move_refiner = False
+                shared.log.warning(f'Disabling {op} "Move model to CPU" since "Sequential CPU offload" is enabled')
+            sd_model.enable_sequential_cpu_offload(device=devices.device)
+            sd_model.has_accelerate = True
+    if hasattr(sd_model, "enable_vae_slicing"):
+        if shared.cmd_opts.lowvram or shared.opts.diffusers_vae_slicing:
+            shared.log.debug(f'Setting {op}: enable VAE slicing')
+            sd_model.enable_vae_slicing()
+        else:
+            sd_model.disable_vae_slicing()
+    if hasattr(sd_model, "enable_vae_tiling"):
+        if shared.cmd_opts.lowvram or shared.opts.diffusers_vae_tiling:
+            shared.log.debug(f'Setting {op}: enable VAE tiling')
+            sd_model.enable_vae_tiling()
+        else:
+            sd_model.disable_vae_tiling()
+    if hasattr(sd_model, "enable_attention_slicing"):
+        if shared.cmd_opts.lowvram or shared.opts.diffusers_attention_slicing:
+            shared.log.debug(f'Setting {op}: enable attention slicing')
+            sd_model.enable_attention_slicing()
+        else:
+            sd_model.disable_attention_slicing()
+    if hasattr(sd_model, "vqvae"):
+        sd_model.vqvae.to(torch.float32) # vqvae is producing nans in fp16
+    if shared.opts.cross_attention_optimization == "xFormers" and hasattr(sd_model, 'enable_xformers_memory_efficient_attention'):
+        sd_model.enable_xformers_memory_efficient_attention()
+
+    if shared.opts.diffusers_eval:
+        if hasattr(sd_model, "unet") and hasattr(sd_model.unet, "requires_grad_"):
+            sd_model.unet.requires_grad_(False)
+            sd_model.unet.eval()
+        if hasattr(sd_model, "vae") and hasattr(sd_model.vae, "requires_grad_"):
+            sd_model.vae.requires_grad_(False)
+            sd_model.vae.eval()
+        if hasattr(sd_model, "text_encoder") and hasattr(sd_model.text_encoder, "requires_grad_"):
+            sd_model.text_encoder.requires_grad_(False)
+            sd_model.text_encoder.eval()
+
+    if shared.opts.opt_channelslast and hasattr(sd_model, 'unet'):
+        shared.log.debug(f'Setting {op}: enable channels last')
+        sd_model.unet.to(memory_format=torch.channels_last)
+
 
 def load_diffuser(checkpoint_info=None, already_loaded_state_dict=None, timer=None, op='model'): # pylint: disable=unused-argument
     import torch # pylint: disable=reimported,redefined-outer-name
+    if shared.cmd_opts.profile:
+        import cProfile
+        pr = cProfile.Profile()
+        pr.enable()
     if timer is None:
         timer = Timer()
     logging.getLogger("diffusers").setLevel(logging.ERROR)
@@ -722,7 +795,7 @@ def load_diffuser(checkpoint_info=None, already_loaded_state_dict=None, timer=No
         "requires_safety_checker": False,
         "load_safety_checker": False,
         "load_connected_pipeline": True,
-        # "use_safetensors": True,  # TODO(PVP) - we can't enable this for all checkpoints just yet
+        # TODO: use_safetensors cant enable for all checkpoints just yet
     }
     if shared.opts.diffusers_model_load_variant == 'default':
         if devices.dtype == torch.float16:
@@ -731,6 +804,13 @@ def load_diffuser(checkpoint_info=None, already_loaded_state_dict=None, timer=No
         pass
     else:
         diffusers_load_config['variant'] = shared.opts.diffusers_model_load_variant
+
+    if shared.opts.diffusers_pipeline == 'Custom Diffusers Pipeline' and len(shared.opts.custom_diffusers_pipeline) > 0:
+        shared.log.debug(f'Diffusers custom pipeline: {shared.opts.custom_diffusers_pipeline}')
+        diffusers_load_config['custom_pipeline'] = shared.opts.custom_diffusers_pipeline
+
+    # if 'LCM' in checkpoint_info.path:
+        #    diffusers_load_config['custom_pipeline'] = 'latent_consistency_txt2img'
 
     if shared.opts.data.get('sd_model_checkpoint', '') == 'model.ckpt' or shared.opts.data.get('sd_model_checkpoint', '') == '':
         shared.opts.data['sd_model_checkpoint'] = "runwayml/stable-diffusion-v1-5"
@@ -745,11 +825,11 @@ def load_diffuser(checkpoint_info=None, already_loaded_state_dict=None, timer=No
     sd_model = None
 
     try:
-        if shared.cmd_opts.ckpt is not None and model_data.initial: # initial load
+        if shared.cmd_opts.ckpt is not None and os.path.isdir(shared.cmd_opts.ckpt) and model_data.initial: # initial load
             ckpt_basename = os.path.basename(shared.cmd_opts.ckpt)
             model_name = modelloader.find_diffuser(ckpt_basename)
             if model_name is not None:
-                shared.log.info(f'Loading model {op}: {model_name}')
+                shared.log.info(f'Load model {op}: {model_name}')
                 model_file = modelloader.download_diffusers_model(hub_id=model_name)
                 try:
                     shared.log.debug(f'Model load {op} config: {diffusers_load_config}')
@@ -772,21 +852,36 @@ def load_diffuser(checkpoint_info=None, already_loaded_state_dict=None, timer=No
             if vae is not None:
                 diffusers_load_config["vae"] = vae
 
-        # shared.log.info(f'Loading diffuser {op}: {checkpoint_info.filename}')
-        if not os.path.isfile(checkpoint_info.path):
-            try:
-                # os.environ.setdefault('HUGGINGFACE_HUB_CACHE', shared.opts.diffusers_dir) # evalulated only on initial diffusers load
-                # diffusers_load_config["cache_dir "] = shared.opts.diffusers_dir # ignored for connected pipelines such as kandinsky-prior
-                # diffusers.utils.constants.DIFFUSERS_CACHE = shared.opts.diffusers_dir
-                # shared.log.debug(f'Diffusers load {op} config: {diffusers_load_config}')
-                # sd_model = diffusers.DiffusionPipeline.from_pretrained(checkpoint_info.path, **diffusers_load_config)
+        shared.log.debug(f'Diffusers loading: path="{checkpoint_info.path}"')
+        if os.path.isdir(checkpoint_info.path):
+            err1 = None
+            err2 = None
+            err3 = None
+            try: # try autopipeline first, best choice but not all pipelines are available
                 sd_model = diffusers.AutoPipelineForText2Image.from_pretrained(checkpoint_info.path, cache_dir=shared.opts.diffusers_dir, **diffusers_load_config)
                 sd_model.model_type = sd_model.__class__.__name__
             except Exception as e:
-                shared.log.error(f'Failed loading {op}: {checkpoint_info.path} {e}')
+                err1 = e
+                # shared.log.error(f'AutoPipeline: {e}')
+            try: # try diffusion pipeline next second-best choice, works for most non-linked pipelines
+                if err1 is not None:
+                    sd_model = diffusers.DiffusionPipeline.from_pretrained(checkpoint_info.path, cache_dir=shared.opts.diffusers_dir, **diffusers_load_config)
+                    sd_model.model_type = sd_model.__class__.__name__
+            except Exception as e:
+                err2 = e
+                # shared.log.error(f'DiffusionPipeline: {e}')
+            try: # try basic pipeline next just in case
+                if err2 is not None:
+                    sd_model = diffusers.StableDiffusionPipeline.from_pretrained(checkpoint_info.path, cache_dir=shared.opts.diffusers_dir, **diffusers_load_config)
+                    sd_model.model_type = sd_model.__class__.__name__
+            except Exception as e:
+                err3 = e # ignore last error
+                shared.log.error(f'StableDiffusionPipeline: {e}')
+            if err3 is not None:
+                shared.log.error(f'Failed loading {op}: {checkpoint_info.path} auto={err1} diffusion={err2}')
                 return
-        else:
-            diffusers_load_config["local_files_only"] = True
+        elif os.path.isfile(checkpoint_info.path) and checkpoint_info.path.lower().endswith('.safetensors'):
+            # diffusers_load_config["local_files_only"] = True
             diffusers_load_config["extract_ema"] = shared.opts.diffusers_extract_ema
             pipeline, model_type = detect_pipeline(checkpoint_info.path, op)
             if pipeline is None:
@@ -796,15 +891,26 @@ def load_diffuser(checkpoint_info=None, already_loaded_state_dict=None, timer=No
                 if model_type.startswith('Stable Diffusion'):
                     diffusers_load_config['force_zeros_for_empty_prompt '] = shared.opts.diffusers_force_zeros
                     diffusers_load_config['requires_aesthetics_score'] = shared.opts.diffusers_aesthetics_score
-                    diffusers_load_config['config_files'] = {
-                        'v1': 'configs/v1-inference.yaml',
-                        'v2': 'configs/v2-inference-768-v.yaml',
-                        'xl': 'configs/sd_xl_base.yaml',
-                        'xl_refiner': 'configs/sd_xl_refiner.yaml',
-                    }
+                    if 'inpainting' in checkpoint_info.path.lower():
+                        diffusers_load_config['config_files'] = {
+                            'v1': 'configs/v1-inpainting-inference.yaml',
+                            'v2': 'configs/v2-inference-768-v.yaml',
+                            'xl': 'configs/sd_xl_base.yaml',
+                            'xl_refiner': 'configs/sd_xl_refiner.yaml',
+                        }
+                    else:
+                        diffusers_load_config['config_files'] = {
+                            'v1': 'configs/v1-inference.yaml',
+                            'v2': 'configs/v2-inference-768-v.yaml',
+                            'xl': 'configs/sd_xl_base.yaml',
+                            'xl_refiner': 'configs/sd_xl_refiner.yaml',
+                        }
                 if hasattr(pipeline, 'from_single_file'):
                     diffusers_load_config['use_safetensors'] = True
                     sd_model = pipeline.from_single_file(checkpoint_info.path, **diffusers_load_config)
+                    if sd_model is not None and hasattr(sd_model, 'unet') and hasattr(sd_model.unet, 'config') and 'inpainting' in checkpoint_info.path.lower():
+                        shared.log.debug('Model patch: type=inpaint')
+                        sd_model.unet.config.in_channels = 9
                 elif hasattr(pipeline, 'from_ckpt'):
                     sd_model = pipeline.from_ckpt(checkpoint_info.path, **diffusers_load_config)
                 else:
@@ -819,80 +925,19 @@ def load_diffuser(checkpoint_info=None, already_loaded_state_dict=None, timer=No
                     diffusers_load_config.pop('local_files_only', None)
                     shared.log.debug(f'Setting {op}: pipeline={sd_model.__class__.__name__} config={diffusers_load_config}') # pylint: disable=protected-access
             except Exception as e:
-                shared.log.error(f'Diffusers failed loading model using pipeline: {checkpoint_info.path} {shared.opts.diffusers_pipeline} {e}')
+                shared.log.error(f'Diffusers failed loading: {op}={checkpoint_info.path} pipeline={shared.opts.diffusers_pipeline}/{sd_model.__class__.__name__} {e}')
+                errors.display(e, f'loading {op}={checkpoint_info.path} pipeline={shared.opts.diffusers_pipeline}/{sd_model.__class__.__name__}')
                 return
+        else:
+            shared.log.error(f'Diffusers cannot load: {op}={checkpoint_info.path}')
+            return
 
         if "StableDiffusion" in sd_model.__class__.__name__:
             pass # scheduler is created on first use
         elif "Kandinsky" in sd_model.__class__.__name__:
             sd_model.scheduler.name = 'DDIM'
 
-        if (shared.opts.diffusers_model_cpu_offload or shared.cmd_opts.medvram) and (shared.opts.diffusers_seq_cpu_offload or shared.cmd_opts.lowvram):
-            shared.log.warning(f'Setting {op}: Model CPU offload and Sequential CPU offload are not compatible')
-            shared.log.debug(f'Setting {op}: disabling model CPU offload')
-            shared.opts.diffusers_model_cpu_offload=False
-            shared.cmd_opts.medvram=False
-
-        if hasattr(sd_model, "watermark"):
-            sd_model.watermark = NoWatermark()
-        sd_model.has_accelerate = False
-        if hasattr(sd_model, "enable_model_cpu_offload"):
-            if (shared.cmd_opts.medvram and devices.backend != "directml") or shared.opts.diffusers_model_cpu_offload:
-                shared.log.debug(f'Setting {op}: enable model CPU offload')
-                if shared.opts.diffusers_move_base or shared.opts.diffusers_move_unet or shared.opts.diffusers_move_refiner:
-                    shared.opts.diffusers_move_base = False
-                    shared.opts.diffusers_move_unet = False
-                    shared.opts.diffusers_move_refiner = False
-                    shared.log.warning(f'Disabling {op} "Move model to CPU" since "Model CPU offload" is enabled')
-                sd_model.enable_model_cpu_offload()
-                sd_model.has_accelerate = True
-        if hasattr(sd_model, "enable_sequential_cpu_offload"):
-            if shared.cmd_opts.lowvram or shared.opts.diffusers_seq_cpu_offload:
-                shared.log.debug(f'Setting {op}: enable sequential CPU offload')
-                if shared.opts.diffusers_move_base or shared.opts.diffusers_move_unet or shared.opts.diffusers_move_refiner:
-                    shared.opts.diffusers_move_base = False
-                    shared.opts.diffusers_move_unet = False
-                    shared.opts.diffusers_move_refiner = False
-                    shared.log.warning(f'Disabling {op} "Move model to CPU" since "Sequential CPU offload" is enabled')
-                sd_model.enable_sequential_cpu_offload(device=devices.device)
-                sd_model.has_accelerate = True
-        if hasattr(sd_model, "enable_vae_slicing"):
-            if shared.cmd_opts.lowvram or shared.opts.diffusers_vae_slicing:
-                shared.log.debug(f'Setting {op}: enable VAE slicing')
-                sd_model.enable_vae_slicing()
-            else:
-                sd_model.disable_vae_slicing()
-        if hasattr(sd_model, "enable_vae_tiling"):
-            if shared.cmd_opts.lowvram or shared.opts.diffusers_vae_tiling:
-                shared.log.debug(f'Setting {op}: enable VAE tiling')
-                sd_model.enable_vae_tiling()
-            else:
-                sd_model.disable_vae_tiling()
-        if hasattr(sd_model, "enable_attention_slicing"):
-            if shared.cmd_opts.lowvram or shared.opts.diffusers_attention_slicing:
-                shared.log.debug(f'Setting {op}: enable attention slicing')
-                sd_model.enable_attention_slicing()
-            else:
-                sd_model.disable_attention_slicing()
-        if hasattr(sd_model, "vae"):
-            if vae is not None:
-                sd_model.vae = vae
-            if shared.opts.diffusers_vae_upcast != 'default':
-                if shared.opts.diffusers_vae_upcast == 'true':
-                    # sd_model.vae.config["force_upcast"] = True
-                    sd_model.vae.config.force_upcast = True
-                else:
-                    # sd_model.vae.config["force_upcast"] = False
-                    sd_model.vae.config.force_upcast = False
-                if shared.opts.no_half_vae:
-                    devices.dtype_vae = torch.float32
-                    sd_model.vae.to(devices.dtype_vae)
-            shared.log.debug(f'Setting {op} VAE: name={sd_vae.loaded_vae_file} upcast={sd_model.vae.config.get("force_upcast", None)}')
-        if shared.opts.cross_attention_optimization == "xFormers" and hasattr(sd_model, 'enable_xformers_memory_efficient_attention'):
-            sd_model.enable_xformers_memory_efficient_attention()
-        if shared.opts.opt_channelslast:
-            shared.log.debug(f'Setting {op}: enable channels last')
-            sd_model.unet.to(memory_format=torch.channels_last)
+        set_diffuser_options(sd_model, vae, op)
 
         base_sent_to_cpu=False
         if (shared.opts.cuda_compile and shared.opts.cuda_compile_backend != 'none') or shared.opts.ipex_optimize:
@@ -920,7 +965,7 @@ def load_diffuser(checkpoint_info=None, already_loaded_state_dict=None, timer=No
             elif not getattr(sd_model, 'has_accelerate', False):
                 sd_model.to(devices.device)
 
-            compile_diffusers(sd_model)
+            sd_models_compile.compile_diffusers(sd_model)
 
         if sd_model is None:
             shared.log.error('Diffuser model not loaded')
@@ -928,6 +973,10 @@ def load_diffuser(checkpoint_info=None, already_loaded_state_dict=None, timer=No
         sd_model.sd_model_hash = checkpoint_info.calculate_shorthash() # pylint: disable=attribute-defined-outside-init
         sd_model.sd_checkpoint_info = checkpoint_info # pylint: disable=attribute-defined-outside-init
         sd_model.sd_model_checkpoint = checkpoint_info.filename # pylint: disable=attribute-defined-outside-init
+        sd_model.is_sdxl = False # a1111 compatibility item
+        sd_model.is_sd2 = hasattr(sd_model, 'cond_stage_model') and hasattr(sd_model.cond_stage_model, 'model') # a1111 compatibility item
+        sd_model.is_sd1 = not sd_model.is_sd2 # a1111 compatibility item
+        sd_model.logvar = sd_model.logvar.to(devices.device) if hasattr(sd_model, 'logvar') else None # fix for training
         shared.opts.data["sd_checkpoint_hash"] = checkpoint_info.sha256
         if hasattr(sd_model, "set_progress_bar_config"):
             sd_model.set_progress_bar_config(bar_format='Progress {rate_fmt}{postfix} {bar} {percentage:3.0f}% {n_fmt}/{total_fmt} {elapsed} {remaining}', ncols=80, colour='#327fba')
@@ -943,48 +992,96 @@ def load_diffuser(checkpoint_info=None, already_loaded_state_dict=None, timer=No
         shared.log.error("Failed to load diffusers model")
         errors.display(e, "loading Diffusers model")
 
-    from modules.textual_inversion import textual_inversion
-    sd_model.embedding_db = textual_inversion.EmbeddingDatabase()
-    if op == 'refiner':
-        model_data.sd_refiner = sd_model
-    else:
-        model_data.sd_model = sd_model
-    sd_model.embedding_db.add_embedding_dir(shared.opts.embeddings_dir)
-    sd_model.embedding_db.load_textual_inversion_embeddings(force_reload=True)
+    if sd_model is not None:
+        from modules.textual_inversion import textual_inversion
+        sd_model.embedding_db = textual_inversion.EmbeddingDatabase()
+        if op == 'refiner':
+            model_data.sd_refiner = sd_model
+        else:
+            model_data.sd_model = sd_model
+        sd_model.embedding_db.add_embedding_dir(shared.opts.embeddings_dir)
+        sd_model.embedding_db.load_textual_inversion_embeddings(force_reload=True)
 
     timer.record("load")
-    shared.log.info(f"Model loaded in {timer.summary()} native={get_native(sd_model)}")
     devices.torch_gc(force=True)
+    if shared.cmd_opts.profile:
+        errors.profile(pr, 'Load')
     script_callbacks.model_loaded_callback(sd_model)
-    shared.log.info(f'Model load finished {op}: {memory_stats()}')
+    shared.log.info(f"Load {op}: time={timer.summary()} native={get_native(sd_model)} {memory_stats()}")
 
 
 class DiffusersTaskType(Enum):
     TEXT_2_IMAGE = 1
     IMAGE_2_IMAGE = 2
     INPAINTING = 3
+    INSTRUCT = 4
+
+
+def get_diffusers_task(pipe: diffusers.DiffusionPipeline) -> DiffusersTaskType:
+    if pipe.__class__.__name__ == "StableDiffusionXLInstructPix2PixPipeline":
+        return DiffusersTaskType.INSTRUCT
+    elif pipe.__class__ in diffusers.pipelines.auto_pipeline.AUTO_IMAGE2IMAGE_PIPELINES_MAPPING.values():
+        return DiffusersTaskType.IMAGE_2_IMAGE
+    elif pipe.__class__ in diffusers.pipelines.auto_pipeline.AUTO_INPAINT_PIPELINES_MAPPING.values():
+        return DiffusersTaskType.INPAINTING
+    else:
+        return DiffusersTaskType.TEXT_2_IMAGE
+
 
 def set_diffuser_pipe(pipe, new_pipe_type):
     sd_checkpoint_info = getattr(pipe, "sd_checkpoint_info", None)
     sd_model_checkpoint = getattr(pipe, "sd_model_checkpoint", None)
     sd_model_hash = getattr(pipe, "sd_model_hash", None)
     has_accelerate = getattr(pipe, "has_accelerate", None)
+    embedding_db = getattr(pipe, "embedding_db", None)
+    image_encoder = getattr(pipe, "image_encoder", None)
+    feature_extractor = getattr(pipe, "feature_extractor", None)
 
-    if new_pipe_type == DiffusersTaskType.TEXT_2_IMAGE:
-        new_pipe = diffusers.AutoPipelineForText2Image.from_pipe(pipe)
-    elif new_pipe_type == DiffusersTaskType.IMAGE_2_IMAGE:
-        new_pipe = diffusers.AutoPipelineForImage2Image.from_pipe(pipe)
-    elif new_pipe_type == DiffusersTaskType.INPAINTING:
-        new_pipe = diffusers.AutoPipelineForInpainting.from_pipe(pipe)
+    # TODO implement alternative diffusion pipelines
+    """
+    from collections import OrderedDict
+    AUTO_TEXT2IMAGE_PIPELINES_MAPPING = OrderedDict(
+        [
+            ("stable-diffusion", diffusers.StableDiffusionPipeline),
+            ("stable-diffusion-xl", diffusers.StableDiffusionXLPipeline),
+            ("if", diffusers.IFPipeline),
+            ("kandinsky", diffusers.KandinskyCombinedPipeline),
+            ("kandinsky22", diffusers.KandinskyV22CombinedPipeline),
+            ("stable-diffusion-controlnet", diffusers.StableDiffusionControlNetPipeline),
+            ("stable-diffusion-xl-controlnet", diffusers.StableDiffusionXLControlNetPipeline),
+            ("wuerstchen", diffusers.WuerstchenCombinedPipeline),
+            ("lcm", diffusers.LatentConsistencyModelPipeline),
+            ("pixart", diffusers.PixArtAlphaPipeline),
+        ]
+    )
+    diffusers.pipelines.auto_pipeline.AUTO_TEXT2IMAGE_PIPELINES_MAPPING = AUTO_TEXT2IMAGE_PIPELINES_MAPPING
+    """
+    try:
+        if new_pipe_type == DiffusersTaskType.TEXT_2_IMAGE:
+            new_pipe = diffusers.AutoPipelineForText2Image.from_pipe(pipe)
+        elif new_pipe_type == DiffusersTaskType.IMAGE_2_IMAGE:
+            new_pipe = diffusers.AutoPipelineForImage2Image.from_pipe(pipe)
+        elif new_pipe_type == DiffusersTaskType.INPAINTING:
+            new_pipe = diffusers.AutoPipelineForInpainting.from_pipe(pipe)
+    except Exception: # pylint: disable=unused-variable
+        # shared.log.error(f'Failed to change: type={new_pipe_type} pipeline={pipe.__class__.__name__} {e}')
+        return pipe
+
     if pipe.__class__ == new_pipe.__class__:
-        return
-
+        return pipe
     new_pipe.sd_checkpoint_info = sd_checkpoint_info
     new_pipe.sd_model_checkpoint = sd_model_checkpoint
     new_pipe.sd_model_hash = sd_model_hash
     new_pipe.has_accelerate = has_accelerate
-    model_data.sd_model = new_pipe
-    shared.log.info(f"Pipeline class changed from {pipe.__class__.__name__} to {new_pipe.__class__.__name__}")
+    new_pipe.embedding_db = embedding_db
+    new_pipe.image_encoder = image_encoder
+    new_pipe.feature_extractor = feature_extractor
+    new_pipe.is_sdxl = getattr(pipe, 'is_sdxl', False) # a1111 compatibility item
+    new_pipe.is_sd2 = getattr(pipe, 'is_sd2', False)
+    new_pipe.is_sd1 = getattr(pipe, 'is_sd1', True)
+    shared.log.debug(f"Pipeline class change: original={pipe.__class__.__name__} target={new_pipe.__class__.__name__}")
+    pipe = new_pipe
+    return pipe
 
 
 def get_native(pipe: diffusers.DiffusionPipeline):
@@ -999,14 +1096,6 @@ def get_native(pipe: diffusers.DiffusionPipeline):
     else:
         size = 0
     return size
-
-
-def get_diffusers_task(pipe: diffusers.DiffusionPipeline) -> DiffusersTaskType:
-    if pipe.__class__ in diffusers.pipelines.auto_pipeline.AUTO_IMAGE2IMAGE_PIPELINES_MAPPING.values():
-        return DiffusersTaskType.IMAGE_2_IMAGE
-    elif pipe.__class__ in diffusers.pipelines.auto_pipeline.AUTO_INPAINT_PIPELINES_MAPPING.values():
-        return DiffusersTaskType.INPAINTING
-    return DiffusersTaskType.TEXT_2_IMAGE
 
 
 def load_model(checkpoint_info=None, already_loaded_state_dict=None, timer=None, op='model'):
@@ -1035,7 +1124,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, timer=None,
             current_checkpoint_info = model_data.sd_refiner.sd_checkpoint_info
             unload_model_weights(op=op)
 
-    do_inpainting_hijack()
+    sd_hijack_inpainting.do_inpainting_hijack()
     devices.set_cuda_params()
     if already_loaded_state_dict is not None:
         state_dict = already_loaded_state_dict
@@ -1055,16 +1144,23 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, timer=None,
     shared.log.debug(f'Model config loaded: {memory_stats()}')
     sd_model = None
     stdout = io.StringIO()
-    with contextlib.redirect_stdout(stdout):
-        try:
-            clip_is_included_into_sd = sd1_clip_weight in state_dict or sd2_clip_weight in state_dict
-            with sd_disable_initialization.DisableInitialization(disable_clip=clip_is_included_into_sd):
+    if os.environ.get('SD_LDM_DEBUG', None) is not None:
+        sd_model = instantiate_from_config(sd_config.model)
+    else:
+        with contextlib.redirect_stdout(stdout):
+            """
+            try:
+                clip_is_included_into_sd = sd1_clip_weight in state_dict or sd2_clip_weight in state_dict
+                with sd_disable_initialization.DisableInitialization(disable_clip=clip_is_included_into_sd):
+                    sd_model = instantiate_from_config(sd_config.model)
+            except Exception as e:
+                shared.log.error(f'LDM: instantiate from config: {e}')
                 sd_model = instantiate_from_config(sd_config.model)
-        except Exception:
+            """
             sd_model = instantiate_from_config(sd_config.model)
-    for line in stdout.getvalue().splitlines():
-        if len(line) > 0:
-            shared.log.info(f'LDM: {line.strip()}')
+        for line in stdout.getvalue().splitlines():
+            if len(line) > 0:
+                shared.log.info(f'LDM: {line.strip()}')
     shared.log.debug(f"Model created from config: {checkpoint_config}")
     sd_model.used_config = checkpoint_config
     sd_model.has_accelerate = False
@@ -1112,7 +1208,10 @@ def reload_model_weights(sd_model=None, info=None, reuse_dict=False, op='model')
     next_checkpoint_info = info or select_checkpoint(op='dict' if load_dict else 'model') if load_dict else None
     if checkpoint_info is None:
         unload_model_weights(op=op)
-        return
+        return None
+    orig_state = copy.deepcopy(shared.state)
+    shared.state = shared_state.State()
+    shared.state.begin('load')
     if load_dict:
         shared.log.debug(f'Model dict: existing={sd_model is not None} target={checkpoint_info.filename} info={info}')
     else:
@@ -1125,7 +1224,7 @@ def reload_model_weights(sd_model=None, info=None, reuse_dict=False, op='model')
     else:
         current_checkpoint_info = getattr(sd_model, 'sd_checkpoint_info', None)
         if current_checkpoint_info is not None and checkpoint_info is not None and current_checkpoint_info.filename == checkpoint_info.filename:
-            return
+            return None
         if not getattr(sd_model, 'has_accelerate', False):
             if shared.cmd_opts.lowvram or shared.cmd_opts.medvram:
                 lowvram.send_everything_to_cpu()
@@ -1141,7 +1240,7 @@ def reload_model_weights(sd_model=None, info=None, reuse_dict=False, op='model')
     state_dict = get_checkpoint_state_dict(checkpoint_info, timer)
     checkpoint_config = sd_models_config.find_checkpoint_config(state_dict, checkpoint_info)
     timer.record("config")
-    if sd_model is None or checkpoint_config != sd_model.used_config:
+    if sd_model is None or checkpoint_config != getattr(sd_model, 'used_config', None):
         sd_model = None
         if shared.backend == shared.Backend.ORIGINAL:
             load_model(checkpoint_info, already_loaded_state_dict=state_dict, timer=timer, op=op)
@@ -1152,8 +1251,18 @@ def reload_model_weights(sd_model=None, info=None, reuse_dict=False, op='model')
             model_data.sd_dict = shared.opts.sd_model_dict
             shared.opts.data["sd_model_checkpoint"] = next_checkpoint_info.title
             reload_model_weights(reuse_dict=True) # ok we loaded dict now lets redo and load model on top of it
-        return model_data.sd_model if op == 'model' or op == 'dict' else model_data.sd_refiner
+        shared.state.end()
+        shared.state = orig_state
+        # data['sd_model_checkpoint']
+        if op == 'model' or op == 'dict':
+            shared.opts.data["sd_model_checkpoint"] = checkpoint_info.title
+            return model_data.sd_model
+        else:
+            shared.opts.data["sd_model_refiner"] = checkpoint_info.title
+            return model_data.sd_refiner
 
+    # fallback
+    shared.log.info(f"Loading using fallback: {op} model={checkpoint_info.title}")
     try:
         load_model_weights(sd_model, checkpoint_info, state_dict, timer)
     except Exception:
@@ -1167,7 +1276,10 @@ def reload_model_weights(sd_model=None, info=None, reuse_dict=False, op='model')
         if sd_model is not None and not shared.cmd_opts.lowvram and not shared.cmd_opts.medvram and not getattr(sd_model, 'has_accelerate', False):
             sd_model.to(devices.device)
             timer.record("device")
-    shared.log.info(f"Weights loaded in {timer.summary()}")
+    shared.state.end()
+    shared.state = orig_state
+    shared.log.info(f"Load: {op} time={timer.summary()}")
+    return sd_model
 
 
 def disable_offload(sd_model):
@@ -1216,6 +1328,9 @@ def apply_token_merging(sd_model, token_merging_ratio=0):
     except Exception:
         pass
     if token_merging_ratio > 0:
+        if shared.opts.hypertile_unet_enabled and not shared.cmd_opts.experimental:
+            shared.log.warning('Token merging not supported with HyperTile for UNet')
+            return
         try:
             tomesd.apply_patch(
                 sd_model,
@@ -1225,7 +1340,7 @@ def apply_token_merging(sd_model, token_merging_ratio=0):
                 merge_crossattn=False,
                 merge_mlp=False
             )
-            shared.log.debug(f'Applying token merging: ratio={token_merging_ratio}')
+            shared.log.info(f'Applying token merging: ratio={token_merging_ratio}')
             sd_model.applied_token_merged_ratio = token_merging_ratio
         except Exception:
             shared.log.warning(f'Token merging not supported: pipeline={sd_model.__class__.__name__}')

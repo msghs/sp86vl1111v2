@@ -1,9 +1,14 @@
+let settingsInitialized = false;
 let opts_metadata = {};
 const opts_tabs = {};
 
 const monitoredOpts = [
   { sd_model_checkpoint: null },
   { sd_backend: () => gradioApp().getElementById('refresh_sd_model_checkpoint')?.click() },
+];
+
+const AppyOpts = [
+  { compact_view: (val) => toggleCompact(val) },
 ];
 
 function updateOpts(json_string) {
@@ -15,6 +20,11 @@ function updateOpts(json_string) {
       log('updateOpts', key, opts[key], settings_data.values[key]);
       if (callback) callback();
     }
+  }
+  for (const op of AppyOpts) {
+    const key = Object.keys(op)[0];
+    const callback = op[key];
+    if (callback) callback(settings_data.values[key]);
   }
   opts = settings_data.values;
   opts_metadata = settings_data.metadata;
@@ -38,6 +48,7 @@ function showAllSettings() {
 }
 
 function markIfModified(setting_name, value) {
+  if (!opts_metadata[setting_name]) return;
   const elem = gradioApp().getElementById(`modification_indicator_${setting_name}`);
   if (!elem) return;
   const previous_value = JSON.stringify(opts[setting_name]);
@@ -66,6 +77,7 @@ function markIfModified(setting_name, value) {
   tab_nav_indicator.classList.toggle('saved', saved.size > 0);
   if (changed_items.size > 0) tab_nav_indicator.title += `click to reset ${changed_items.size} unapplied changes in this tab\n`;
   if (saved.size > 0) tab_nav_indicator.title += `${saved.size} custom values\n${unsaved.size} default values}`;
+  // elem.scrollIntoView({ behavior: 'smooth', block: 'center' }); // TODO why is scroll happening on every change if all pages are visible?
 }
 
 onAfterUiUpdate(async () => {
@@ -77,7 +89,7 @@ onAfterUiUpdate(async () => {
   const jsdata = textarea.value;
   updateOpts(jsdata);
   executeCallbacks(optionsChangedCallbacks);
-  register_drag_drop();
+  registerDragDrop();
 
   Object.defineProperty(textarea, 'value', {
     set(newValue) {
@@ -93,9 +105,10 @@ onAfterUiUpdate(async () => {
     },
   });
 
-  const settings_search = gradioApp().querySelectorAll('#settings_search > label > textarea')[0];
-  settings_search.oninput = (e) => {
+  const settingsSearch = gradioApp().querySelectorAll('#settings_search > label > textarea')[0];
+  settingsSearch.oninput = (e) => {
     setTimeout(() => {
+      log('settingsSearch', e.target.value);
       showAllSettings();
       gradioApp().querySelectorAll('#tab_settings .tabitem').forEach((section) => {
         section.querySelectorAll('.dirtyable').forEach((setting) => {
@@ -109,18 +122,6 @@ onAfterUiUpdate(async () => {
 });
 
 onOptionsChanged(() => {
-  const elem = gradioApp().getElementById('sd_checkpoint_hash');
-  const sd_checkpoint_hash = opts.sd_checkpoint_hash || '';
-  const shorthash = sd_checkpoint_hash.substring(0, 10);
-
-  if (elem && elem.textContent !== shorthash) {
-    elem.textContent = shorthash;
-    elem.title = sd_checkpoint_hash;
-    elem.href = `https://google.com/search?q=${sd_checkpoint_hash}`;
-  }
-});
-
-onOptionsChanged(() => {
   const setting_elems = gradioApp().querySelectorAll('#settings [id^="setting_"]');
   setting_elems.forEach((elem) => {
     const setting_name = elem.id.replace('setting_', '');
@@ -128,25 +129,64 @@ onOptionsChanged(() => {
   });
 });
 
-onUiLoaded(() => {
-  const tab_nav_element = gradioApp().querySelector('#settings > .tab-nav');
-  const tab_nav_buttons = gradioApp().querySelectorAll('#settings > .tab-nav > button');
-  const tab_elements = gradioApp().querySelectorAll('#settings > div:not(.tab-nav)');
+async function initModels() {
+  const warn = () => `
+    <p style='color: white'>No models available</p>
+    - Select a model from reference list to download or<br>
+    - Set model path to a folder containing your models<br>
+    Current model path: ${opts.ckpt_dir}<br>
+  `;
+  const el = gradioApp().getElementById('main_info');
+  const en = gradioApp().getElementById('txt2img_extra_networks');
+  if (!el || !en) return;
+  const req = await fetch('/sdapi/v1/sd-models');
+  const res = req.ok ? await req.json() : [];
+  log('initModels', res.length);
+  const ready = () => `
+    <p style='color: white'>Ready</p>
+    ${res.length} models available<br>
+  `;
+  el.innerHTML = res.length > 0 ? ready() : warn();
+  el.style.display = 'block';
+  setTimeout(() => el.style.display = 'none', res.length === 0 ? 30000 : 1500);
+  if (res.length === 0) {
+    if (en.classList.contains('hide')) gradioApp().getElementById('txt2img_extra_networks_btn').click();
+    const repeat = setInterval(() => {
+      const buttons = Array.from(gradioApp().querySelectorAll('#txt2img_model_subdirs > button')) || [];
+      const reference = buttons.find((b) => b.innerText === 'Reference');
+      if (reference) {
+        clearInterval(repeat);
+        reference.click();
+        log('enReferenceSelect');
+      }
+    }, 100);
+  }
+}
+
+function initSettings() {
+  if (settingsInitialized) return;
+  settingsInitialized = true;
+  const tabNavElements = gradioApp().querySelector('#settings > .tab-nav');
+  const tabNavButtons = gradioApp().querySelectorAll('#settings > .tab-nav > button');
+  const tabElements = gradioApp().querySelectorAll('#settings > div:not(.tab-nav)');
   const observer = new MutationObserver((mutations) => {
-    const show_all_pages_dummy = gradioApp().getElementById('settings_show_all_pages');
-    if (show_all_pages_dummy.style.display === 'none') { return; }
-    const mutation_on_style = (mut) => mut.type === 'attributes' && mut.attributeName === 'style';
-    if (mutations.some(mutation_on_style)) showAllSettings();
+    const showAllPages = gradioApp().getElementById('settings_show_all_pages');
+    if (showAllPages.style.display === 'none') return;
+    const mutation = (mut) => mut.type === 'attributes' && mut.attributeName === 'style';
+    if (mutations.some(mutation)) showAllSettings();
   });
-  const tab_content_wrapper = document.createElement('div');
-  tab_content_wrapper.className = 'tab-content';
-  tab_nav_element.parentElement.insertBefore(tab_content_wrapper, tab_nav_element.nextSibling);
-  tab_elements.forEach((elem, index) => {
-    const tab_name = elem.id.replace('settings_', '');
-    const indicator = gradioApp().getElementById(`modification_indicator_${tab_name}`);
-    tab_nav_element.insertBefore(indicator, tab_nav_buttons[index]);
-    tab_content_wrapper.appendChild(elem);
+  const tabContentWrapper = document.createElement('div');
+  tabContentWrapper.className = 'tab-content';
+  tabNavElements.parentElement.insertBefore(tabContentWrapper, tabNavElements.nextSibling);
+  tabElements.forEach((elem, index) => {
+    const tabName = elem.id.replace('settings_', '');
+    const indicator = gradioApp().getElementById(`modification_indicator_${tabName}`);
+    tabNavElements.insertBefore(indicator, tabNavButtons[index]);
+    tabContentWrapper.appendChild(elem);
     observer.observe(elem, { attributes: true, attributeFilter: ['style'] });
   });
   log('initSettings');
-});
+}
+
+onUiLoaded(initSettings);
+onUiLoaded(initModels);

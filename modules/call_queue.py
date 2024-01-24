@@ -2,9 +2,6 @@ import html
 import threading
 import time
 import cProfile
-import pstats
-import io
-from rich import print # pylint: disable=redefined-builtin
 from modules import shared, progress, errors
 
 queue_lock = threading.Lock()
@@ -40,7 +37,6 @@ def wrap_gradio_gpu_call(func, extra_outputs=None):
                 res[-1] = f"<div class='error'>{html.escape(str(e))}</div>"
             finally:
                 progress.finish_task(id_task)
-            shared.state.end()
         return res
     return wrap_gradio_call(f, extra_outputs=extra_outputs, add_stats=True, name=name)
 
@@ -63,10 +59,7 @@ def wrap_gradio_call(func, extra_outputs=None, add_stats=False, name=None):
             else:
                 res = list(res)
             if shared.cmd_opts.profile:
-                pr.disable()
-                s = io.StringIO()
-                pstats.Stats(pr, stream=s).sort_stats(pstats.SortKey.CUMULATIVE).print_stats(15)
-                print('Profile Exec:', s.getvalue())
+                errors.profile(pr, 'Wrap')
         except Exception as e:
             errors.display(e, 'gradio call')
             if extra_outputs_array is None:
@@ -82,7 +75,12 @@ def wrap_gradio_call(func, extra_outputs=None, add_stats=False, name=None):
         vram_html = ''
         if not shared.mem_mon.disabled:
             vram = {k: -(v//-(1024*1024)) for k, v in shared.mem_mon.read().items()}
-            vram_html += f" | <p class='vram'>GPU active {max(vram['active_peak'], vram['reserved_peak'])} MB reserved {vram['reserved']} | used {vram['used']} MB free {vram['free']} MB total {vram['total']} MB | retries {vram['retries']} oom {vram['oom']}</p>"
-        res[-1] += f"<div class='performance'><p class='time'>Time: {elapsed_text}</p>{vram_html}</div>"
+            if vram.get('active_peak', 0) > 0:
+                vram_html = " | <p class='vram'>"
+                vram_html += f"GPU active {max(vram['active_peak'], vram['reserved_peak'])} MB reserved {vram['reserved']} | used {vram['used']} MB free {vram['free']} MB total {vram['total']} MB"
+                vram_html += f" | retries {vram['retries']} oom {vram['oom']}" if vram.get('retries', 0) > 0 or vram.get('oom', 0) > 0 else ''
+                vram_html += "</p>"
+        if isinstance(res, list):
+            res[-1] += f"<div class='performance'><p class='time'>Time: {elapsed_text}</p>{vram_html}</div>"
         return tuple(res)
     return f

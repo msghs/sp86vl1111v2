@@ -9,8 +9,15 @@ async function logMonitor() {
   try { res = await fetch('/sdapi/v1/log?clear=True'); } catch {}
   if (res?.ok) {
     logMonitorStatus = true;
-    if (!logMonitorEl) logMonitorEl = document.getElementById('logMonitorData');
+    if (!logMonitorEl) {
+      logMonitorEl = document.getElementById('logMonitorData');
+      logMonitorEl.onscrollend = () => {
+        const at_bottom = logMonitorEl.scrollHeight <= (logMonitorEl.scrollTop + logMonitorEl.clientHeight);
+        if (at_bottom) logMonitorEl.parentElement.style = '';
+      };
+    }
     if (!logMonitorEl) return;
+    const at_bottom = logMonitorEl.scrollHeight <= (logMonitorEl.scrollTop + logMonitorEl.clientHeight);
     const lines = await res.json();
     if (logMonitorEl && lines?.length > 0) logMonitorEl.parentElement.parentElement.style.display = opts.logmonitor_show ? 'block' : 'none';
     for (const line of lines) {
@@ -23,7 +30,8 @@ async function logMonitor() {
       } catch {}
     }
     while (logMonitorEl.childElementCount > 100) logMonitorEl.removeChild(logMonitorEl.firstChild);
-    logMonitorEl.scrollTop = logMonitorEl.scrollHeight;
+    if (at_bottom) logMonitorEl.scrollTop = logMonitorEl.scrollHeight;
+    else if (lines?.length > 0) logMonitorEl.parentElement.style = 'border-bottom: 2px solid var(--highlight-color);';
   }
 }
 
@@ -39,7 +47,7 @@ async function initLogMonitor() {
     <table id="logMonitor" style="width: 100%;">
       <thead style="display: block; text-align: left; border-bottom: solid 1px var(--button-primary-border-color)">
         <tr>
-          <th style="width: 170px">Time</th>
+          <th style="width: 160px">Time</th>
           <th>Level</th>
           <th style="width: 72px">Facility</th>
           <th style="width: 124px">Module</th>
@@ -51,6 +59,7 @@ async function initLogMonitor() {
     </table>
   `;
   el.style.display = 'none';
+  fetch(`/sdapi/v1/start?agent=${encodeURI(navigator.userAgent)}`);
   logMonitor();
   log('initLogMonitor');
 }

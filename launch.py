@@ -1,8 +1,9 @@
+#!/usr/bin/env python
+
 import os
 import sys
 import time
 import shlex
-import logging
 import subprocess
 from functools import lru_cache
 import installer
@@ -22,15 +23,20 @@ python = sys.executable # used by some extensions to run python
 skip_install = False # parsed by some extensions
 
 
-def init_modules():
-    global parser, args, script_path, extensions_dir # pylint: disable=global-statement
+def init_args():
+    global parser, args # pylint: disable=global-statement
     import modules.cmd_args
     parser = modules.cmd_args.parser
     installer.add_args(parser)
     args, _ = parser.parse_known_args()
-    import modules.paths_internal
-    script_path = modules.paths_internal.script_path
-    extensions_dir = modules.paths_internal.extensions_dir
+
+
+def init_paths():
+    global script_path, extensions_dir # pylint: disable=global-statement
+    import modules.paths
+    modules.paths.register_paths()
+    script_path = modules.paths.script_path
+    extensions_dir = modules.paths.extensions_dir
 
 
 def get_custom_args():
@@ -41,6 +47,16 @@ def get_custom_args():
         if current != default:
             custom[arg] = getattr(args, arg)
     installer.log.info(f'Command line args: {sys.argv[1:]} {installer.print_dict(custom)}')
+    if os.environ.get('SD_ENV_DEBUG', None) is not None:
+        env = os.environ.copy()
+        if 'PATH' in env:
+            del env['PATH']
+        if 'PS1' in env:
+            del env['PS1']
+        installer.log.trace(f'Environment: {installer.print_dict(env)}')
+    else:
+        env = [f'{k}={v}' for k, v in os.environ.items() if k.startswith('SD_')]
+        installer.log.debug(f'Env flags: {env}')
 
 
 @lru_cache()
@@ -121,7 +137,7 @@ def get_memory_stats():
     process = psutil.Process(os.getpid())
     res = process.memory_info()
     ram_total = 100 * res.rss / process.memory_percent()
-    return f'used={gb(res.rss)} total={gb(ram_total)}'
+    return f'{gb(res.rss)}/{gb(ram_total)}'
 
 
 def start_server(immediate=True, server=None):
@@ -138,9 +154,8 @@ def start_server(immediate=True, server=None):
     if not immediate:
         time.sleep(3)
     if collected > 0:
-        installer.log.debug(f'Memory {get_memory_stats()} Collected {collected}')
+        installer.log.debug(f'Memory: {get_memory_stats()} collected={collected}')
     module_spec = importlib.util.spec_from_file_location('webui', 'webui.py')
-    # installer.log.debug(f'Loading module: {module_spec}')
     server = importlib.util.module_from_spec(module_spec)
     installer.log.debug(f'Starting module: {server}')
     get_custom_args()
@@ -161,11 +176,15 @@ def start_server(immediate=True, server=None):
 
 if __name__ == "__main__":
     installer.ensure_base_requirements()
-    init_modules() # setup argparser and default folders
+    init_args() # setup argparser and default folders
     installer.args = args
     installer.setup_logging()
     installer.log.info('Starting SD.Next')
-    sys.excepthook = installer.custom_excepthook
+    installer.get_logfile()
+    try:
+        sys.excepthook = installer.custom_excepthook
+    except Exception:
+        pass
     installer.read_options()
     if args.skip_all:
         args.quick = True
@@ -183,20 +202,23 @@ if __name__ == "__main__":
         installer.log.info('Forcing reinstall of all packages')
         installer.quick_allowed = False
     if args.skip_all:
-        installer.log.info('Skipping all checks')
+        installer.log.info('Startup: skip all')
         installer.quick_allowed = True
+        init_paths()
     elif installer.check_timestamp():
-        installer.log.info('No changes detected: Quick launch active')
+        installer.log.info('Startup: quick launch')
         installer.install_requirements()
         installer.install_packages()
+        init_paths()
         installer.check_extensions()
     else:
+        installer.log.info('Startup: standard')
         installer.install_requirements()
         installer.install_packages()
-        installer.install_repositories()
         installer.install_submodules()
+        init_paths()
         installer.install_extensions()
-        installer.install_packages() # redo packages since extensions may change them
+        installer.install_requirements() # redo requirements since extensions may change them
         installer.update_wiki()
         if installer.errors == 0:
             installer.log.debug(f'Setup complete without errors: {round(time.time())}')
@@ -204,11 +226,7 @@ if __name__ == "__main__":
             installer.log.warning(f'Setup complete with errors: {installer.errors}')
             installer.log.warning(f'See log file for more details: {installer.log_file}')
     installer.extensions_preload(parser) # adds additional args from extensions
-    installer.fix_ipex_win_torch() # redo ipex win torch fix since extensions may scan the deps of torchvision
     args = installer.parse_args(parser)
-    # installer.run_setup()
-    # installer.log.debug(f"Args: {vars(args)}")
-    logging.disable(logging.NOTSET if args.debug else logging.DEBUG)
 
     uv, instance = start_server(immediate=True, server=None)
     while True:
@@ -221,7 +239,7 @@ if __name__ == "__main__":
         if round(time.time()) % 120 == 0:
             state = f'job="{instance.state.job}" {instance.state.job_no}/{instance.state.job_count}' if instance.state.job != '' or instance.state.job_no != 0 or instance.state.job_count != 0 else 'idle'
             uptime = round(time.time() - instance.state.server_start)
-            installer.log.debug(f'Server alive={alive} jobs={instance.state.total_jobs} requests={requests} uptime={uptime}s memory {get_memory_stats()} {state}')
+            installer.log.debug(f'Server: alive={alive} jobs={instance.state.total_jobs} requests={requests} uptime={uptime} memory={get_memory_stats()} backend={instance.backend} state={state}')
         if not alive:
             if uv is not None and uv.wants_restart:
                 installer.log.info('Server restarting...')
